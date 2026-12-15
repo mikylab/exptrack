@@ -81,6 +81,10 @@ def test_uncaught_exception_traceback_captured(tmp_path):
     assert exp["status"] == "failed"
     assert "IndexError" in params["_error_traceback"]
     assert "boom.py" in params["_error_traceback"]
+    # It starts at the script: the wrapper's runpy frames are not the user's.
+    for shown in (params["_error_traceback"], r.stderr):
+        assert "runpy" not in shown
+        assert "run_path" not in shown
 
 
 def test_sysexit_chained_cause_not_swallowed(tmp_path):
@@ -117,3 +121,49 @@ def test_bare_sysexit_no_spurious_traceback(tmp_path):
     assert exp["status"] == "failed"
     assert params["error"] == "SystemExit(3)"
     assert "_error_traceback" not in params
+
+
+def test_python_m_exptrack_run_subcommand(tmp_path):
+    """`python -m exptrack run train.py` is the CLI's `run`, not a script
+    called "run" (it used to fail with "run not found")."""
+    _make_project(tmp_path)
+    (tmp_path / "train.py").write_text("print('trained')\n")
+    env = {**os.environ}
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run(
+        [sys.executable, "-m", "exptrack", "run", "train.py"],
+        cwd=str(tmp_path), capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "not found" not in (r.stdout + r.stderr)
+    assert "trained" in r.stdout
+    exp, _ = _latest_params(tmp_path)
+    assert exp["status"] == "done"
+
+
+def test_first_run_points_at_the_dashboard(tmp_path):
+    """With no dashboard ever started, a finished run says how to view it."""
+    proj = tmp_path / "p"
+    proj.mkdir()
+    _make_project(proj)
+    (proj / "train.py").write_text("print('ok')\n")
+    env = {**os.environ, "HOME": str(tmp_path), "USERPROFILE": str(tmp_path)}
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run([sys.executable, "-m", "exptrack", "train.py"],
+                       cwd=str(proj), capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stderr
+    assert "exptrack ui start" in r.stderr
+
+
+def test_a_folder_named_like_a_command_does_not_shadow_it(tmp_path):
+    """`examples/` in the project must not turn `python -m exptrack examples`
+    into an attempt to run a script called "examples"."""
+    _make_project(tmp_path)
+    (tmp_path / "examples").mkdir()
+    env = {**os.environ}
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run(
+        [sys.executable, "-m", "exptrack", "examples"],
+        cwd=str(tmp_path), capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr

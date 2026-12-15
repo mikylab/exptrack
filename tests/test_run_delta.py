@@ -294,3 +294,21 @@ def test_trashing_a_baseline_falls_back_to_the_next_survivor(tmp_project):
     restore_experiment(conn, b)
     conn.commit()
     assert (get_previous_run(conn, c) or {})["id"] == b
+
+
+def test_logged_setting_marked_and_listed_after_results(tmp_project):
+    """A metric named like a setting (a scheduler's logged `lr`) is marked,
+    comes after the real results, and the summary line says so."""
+    a = _run("train.py", {"lr": 0.003}, {"lr": 0.0014, "val_acc": 0.80})
+    time.sleep(0.01)
+    b = _run("train.py", {"lr": 0.03}, {"lr": 0.022, "val_acc": 0.66})
+    conn = get_db()
+    d = diff_runs(conn, a, b)
+    keys = [c["key"] for c in d["metric_changes"]]
+    assert keys == ["val_acc", "lr"]
+    assert d["metric_changes"][1].get("logged_setting") is True
+    assert "logged_setting" not in d["metric_changes"][0]
+    line = format_run_delta(d, None)
+    settings, results = line.split(": ", 1)[1].split(" | ")
+    assert settings.startswith("lr ")
+    assert "lr (logged)" in results and results.startswith("val_acc")

@@ -772,14 +772,16 @@ def _timeline_diff_selection(conn, exp_ids: list) -> tuple:
     evidence it stands for.
     """
     if not exp_ids:
-        return ({"events": 0, "bytes": 0}, [])
+        return ({"events": 0, "bytes": 0, "run_ids": []}, [])
     marks = ",".join("?" * len(exp_ids))
     where = (f"exp_id IN ({marks}) AND source_diff IS NOT NULL "
              f"AND {_TIMELINE_NOT_COMPACT_SQL}")
     row = conn.execute(
         f"SELECT COUNT(*), COALESCE(SUM(LENGTH(source_diff)), 0) "
         f"FROM timeline WHERE {where}", exp_ids).fetchone()
-    return ({"events": row[0], "bytes": row[1]}, where)
+    run_ids = [r[0] for r in conn.execute(
+        f"SELECT DISTINCT exp_id FROM timeline WHERE {where}", exp_ids)]
+    return ({"events": row[0], "bytes": row[1], "run_ids": run_ids}, where)
 
 
 def preview_timeline_diff_compact(conn, exp_ids: list) -> dict:
@@ -805,6 +807,58 @@ def compact_timeline_diffs(conn, exp_ids: list) -> dict:
         f"UPDATE timeline SET source_diff = "
         f"'[compacted — ' || LENGTH(source_diff) || ' B stripped]' "
         f"WHERE {where}", exp_ids)
+    conn.commit()
+    return stats
+
+
+# ── cell-source compaction ────────────────────────────────────────────────
+# `cell_lineage` is content-addressed (cell_hash is the PK), so one body can
+# back the timelines of many runs. A body is only this compact's to strip when
+# *no run outside the selection* references it — a running notebook diffs its
+# next execution against it, and a finished sibling shows it in its Timeline.
+# `source` is NOT NULL, so a stripped body is ''. The CLI used to write NULL,
+# which the constraint refused; the error was swallowed and `compact --cells`
+# freed nothing while the dashboard's copy (a different "in use" rule) did.
+
+
+def _cell_source_selection(conn, exp_ids: list) -> tuple:
+    """(stats, where, params) — the one selection preview and compact share."""
+    if not exp_ids:
+        return ({"cells": 0, "bytes": 0, "run_ids": []}, "", [])
+    marks = ",".join("?" * len(exp_ids))
+    where = (
+        f"source IS NOT NULL AND LENGTH(source) > 0 "
+        f"AND cell_hash IN (SELECT cell_hash FROM timeline "
+        f"  WHERE exp_id IN ({marks}) AND cell_hash IS NOT NULL) "
+        f"AND cell_hash NOT IN (SELECT cell_hash FROM timeline "
+        f"  WHERE exp_id NOT IN ({marks}) AND cell_hash IS NOT NULL)")
+    params = list(exp_ids) + list(exp_ids)
+    row = conn.execute(
+        f"SELECT COUNT(*), COALESCE(SUM(LENGTH(source)), 0) "
+        f"FROM cell_lineage WHERE {where}", params).fetchone()
+    run_ids = [r[0] for r in conn.execute(
+        f"SELECT DISTINCT exp_id FROM timeline WHERE exp_id IN ({marks}) "
+        f"AND cell_hash IN (SELECT cell_hash FROM cell_lineage WHERE {where})",
+        list(exp_ids) + params)]
+    return ({"cells": row[0], "bytes": row[1], "run_ids": run_ids}, where, params)
+
+
+def preview_cell_source_compact(conn, exp_ids: list) -> dict:
+    """What `compact_cell_sources` would reclaim — same selection, no write."""
+    return _cell_source_selection(conn, exp_ids)[0]
+
+
+def compact_cell_sources(conn, exp_ids: list) -> dict:
+    """Empty `cell_lineage.source` for cells only the selected runs use.
+
+    Returns the preview's shape. Shared by `exptrack compact --cells` and the
+    dashboard's compact route so the two cannot disagree about which bodies
+    are still in use.
+    """
+    stats, where, params = _cell_source_selection(conn, exp_ids)
+    if not stats["bytes"]:
+        return stats
+    conn.execute(f"UPDATE cell_lineage SET source = '' WHERE {where}", params)
     conn.commit()
     return stats
 
@@ -1052,3 +1106,24 @@ def sole_source_holders(conn, exp_ids: list) -> dict:
         from .utils import debug_log
         debug_log(f"sole-source check failed: {e}")
         return empty
+
+
+def vacuum_database(conn) -> str | None:
+    """Checkpoint the WAL, VACUUM, checkpoint again. Returns an error or None.
+
+    The one implementation behind `clean --vacuum`, `clean --reset`, the orphan
+    purge and the dashboard's Vacuum/Reset. The first checkpoint folds the WAL
+    into the main file so VACUUM can shrink it; the second matters because in
+    WAL mode the rebuilt pages land in the WAL, so without it the main file is
+    still its old size and a VACUUM that did work looks like it reclaimed
+    nothing. VACUUM fails while another connection holds the database (a
+    running dashboard), so the error is returned for the caller to word.
+    """
+    try:
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except Exception as e:
+        debug_log(f"vacuum failed: {e}")
+        return str(e)
+    return None

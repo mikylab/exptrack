@@ -724,7 +724,6 @@ details.cell-block.setup-cell > summary { border-left: 2px solid var(--border-st
 /* The trashed-node row styles below are now consumed by the unified Trash view
    (js/trash.py); the old per-session trash *panel* container/head/empty styles
    were removed when that panel moved into the unified Trash. */
-.trash-help { font-size: 11px; color: var(--muted); }
 .trash-rows { display: flex; flex-direction: column; gap: 4px; }
 .trash-row {
     display: grid; grid-template-columns: 1fr auto;
@@ -765,14 +764,6 @@ details.cell-block.setup-cell > summary { border-left: 2px solid var(--border-st
     border-radius: 3px; cursor: pointer;
 }
 .trash-purge-btn:hover { border-color: var(--red, #dc322f); background: var(--code-bg); }
-.trash-empty-btn {
-    font-family: inherit; font-size: 12px; margin-left: auto;
-    padding: 3px 10px; border: 1px solid var(--red, #dc322f);
-    background: var(--card-bg); color: var(--red, #dc322f);
-    border-radius: 3px; cursor: pointer;
-}
-.trash-empty-btn:hover { background: var(--red, #dc322f); color: #fff; }
-.session-trash-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 
 /* ── Per-cell output capture ──────────────────────────────────────────── */
 .cell-output-label, .cmp-result-label {

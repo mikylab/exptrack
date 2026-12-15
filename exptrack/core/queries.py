@@ -20,6 +20,7 @@ from .utils import (
     chunked,
     is_user_param_key,
     like_prefix,
+    now_iso,
     placeholders,
     split_changed_lines,
 )
@@ -262,6 +263,21 @@ def find_experiment(conn, exp_id_prefix: str, columns: str = "id") -> dict | Non
     return dict(row) if row else None
 
 
+def _name_chips_for(conn, exp, params: dict) -> list[dict]:
+    """The labels under a run's title: the settings its generated name was
+    built from, as recorded when it was named (``_name_chips``). A name the
+    user chose, or one made before labels were recorded, has none — working
+    them out now would compare against whichever runs exist today, which is
+    not what the name was built from."""
+    if not exp["name_is_auto"]:
+        return []
+    chips = (params or {}).get("_name_chips")
+    if not isinstance(chips, list):
+        return []
+    return [c for c in chips if isinstance(c, dict)
+            and {"key", "value", "short"} <= set(c)]
+
+
 def get_experiment_detail(conn, exp_id: str) -> dict | None:
     """Full experiment detail with params, metrics summary, and artifacts."""
     resolved = resolve_experiment_id(conn, exp_id)
@@ -353,6 +369,8 @@ def get_experiment_detail(conn, exp_id: str) -> dict | None:
         "tags": _json_list(exp["tags"], "experiment_detail.tags"),
         "studies": _json_list(exp["studies"], "experiment_detail.studies"),
         "output_dir": exp["output_dir"] or "",
+        "name_is_auto": bool(exp["name_is_auto"]),
+        "name_chips": _name_chips_for(conn, exp, all_params),
         "stage": exp["stage"],
         "stage_name": exp["stage_name"],
         "params": all_params,
@@ -500,7 +518,7 @@ def _session_origin(conn, session_node_id) -> dict | None:
     ).fetchone()
     if not node:
         return None
-    from ..sessions.manager import _node_lineage_labels
+    from ..sessions._shared import _node_lineage_labels
     return {
         "node_id": node["id"],
         "session_id": node["session_id"],
@@ -1040,6 +1058,10 @@ def diff_runs(conn, base_id: str, new_id: str) -> dict:
             param_changes.append({"key": k, "from": va, "to": vb})
 
     ma, mb = last_metrics(conn, base_id), last_metrics(conn, new_id)
+    # A metric named like a setting (a scheduler's logged `lr`) is a value the
+    # run tracked, not a result: marked, and listed after the real results, so
+    # `lr 0.003→0.03 · lr 0.0014→0.022` no longer reads as one fact twice.
+    setting_keys = {k.lstrip("-") for k in (set(pa) | set(pb))}
     metric_changes = []
     for k in sorted(set(ma) | set(mb)):
         va, vb = ma.get(k), mb.get(k)
@@ -1056,7 +1078,11 @@ def diff_runs(conn, base_id: str, new_id: str) -> dict:
                 delta = float(vb) - float(va)
             except (TypeError, ValueError):
                 delta = None
-            metric_changes.append({"key": k, "from": va, "to": vb, "delta": delta})
+            change = {"key": k, "from": va, "to": vb, "delta": delta}
+            if k in setting_keys:
+                change["logged_setting"] = True
+            metric_changes.append(change)
+    metric_changes.sort(key=lambda c: bool(c.get("logged_setting")))
 
     sig_a, sig_b = _run_code_signature(conn, base_id), _run_code_signature(conn, new_id)
     # Two separate facts, kept separate: `source_changed` is this run's own code
@@ -1271,6 +1297,8 @@ def _compare_code(conn, base_id: str, new_id: str) -> dict:
 
 def _fmt_val(v) -> str:
     """Short display for a param/metric value (trim long floats)."""
+    if isinstance(v, bool):  # as the dashboard and the params table spell it
+        return "true" if v else "false"
     if isinstance(v, float):
         return f"{v:.4g}"
     s = str(v)
@@ -1296,9 +1324,13 @@ def format_run_delta(diff: dict, prev_row: dict | None) -> str:
         parts.append("code changed")
     elif diff.get("code_changed"):
         parts.append("repo changed elsewhere")
+    # Settings, then results, as two groups: one run of `·` made a setting
+    # and the metric of the same name read as the same thing changing twice.
+    results = []
     for c in diff.get("metric_changes", [])[:4]:
-        parts.append(f"{c['key']} {_fmt_val(c['from'])}→{_fmt_val(c['to'])}")
-    if not parts:
+        mark = " (logged)" if c.get("logged_setting") else ""
+        results.append(f"{c['key']}{mark} {_fmt_val(c['from'])}→{_fmt_val(c['to'])}")
+    if not parts and not results:
         return ""
     label = "prev"
     if prev_row:
@@ -1308,7 +1340,8 @@ def format_run_delta(diff: dict, prev_row: dict | None) -> str:
         if prev_row.get("status") == "failed":
             who += ", failed"
         label = f"prev ({who})"
-    return f"vs {label}: " + " · ".join(parts)
+    groups = [" · ".join(g) for g in (parts, results) if g]
+    return f"vs {label}: " + " | ".join(groups)
 
 
 def _latest_metric_rows(conn, exp_ids: list[str]):
@@ -1392,14 +1425,6 @@ def get_latest_metrics_batch(conn, exp_ids: list[str]) -> dict[str, dict[str, fl
     return {e: merge_metric_map(m, amap) for e, m in raw.items()}
 
 
-def get_latest_metrics_with_source(conn, exp_id: str) -> dict[str, dict]:
-    """Get the last value and source of each metric key for an experiment."""
-    return {r["key"]: {
-        "value": r["value"],
-        "source": "mixed" if r["source_count"] > 1 else r["source"],
-    } for r in _latest_metric_rows(conn, [exp_id])}
-
-
 def canonicalize_run_keys(by_key: dict, amap: dict) -> dict:
     """Re-key **one run's** ``{metric_key: anything}`` map onto canonical names.
 
@@ -1422,7 +1447,7 @@ def canonicalize_run_keys(by_key: dict, amap: dict) -> dict:
 
 
 def get_latest_metrics_with_source_batch(conn, exp_ids: list[str]) -> dict[str, dict[str, dict]]:
-    """Batched ``get_latest_metrics_with_source`` for many experiments at once.
+    """Last value and source of each metric key, for many experiments at once.
 
     Aliased like every other metric read. This one feeds `list_experiments`,
     and through it the experiment table, the primary-metric heuristic, the
@@ -1446,7 +1471,7 @@ def get_latest_metrics_with_source_batch(conn, exp_ids: list[str]) -> dict[str, 
 
 def get_metrics_sparkline_batch(conn, exp_ids: list[str],
                                 max_points: int = 10) -> dict[str, dict[str, list[float]]]:
-    """Batched ``get_metrics_sparkline`` — last N points per (exp, key) in one query."""
+    """Last N values per (exp, key) for sparkline rendering, in one query."""
     if not exp_ids:
         return {}
     ph = ",".join("?" * len(exp_ids))
@@ -1483,60 +1508,6 @@ def get_params_batch(conn, exp_ids: list[str]) -> dict[str, dict]:
         except (ValueError, TypeError):
             out[r["exp_id"]][r["key"]] = r["value"]
     return out
-
-
-def get_metrics_sparkline(conn, exp_id: str, max_points: int = 10) -> dict[str, list[float]]:
-    """Get last N values per metric key for sparkline rendering."""
-    # Get distinct keys first, then fetch only the last N points per key
-    keys = conn.execute(
-        "SELECT DISTINCT key FROM metrics WHERE exp_id=?", (exp_id,)
-    ).fetchall()
-    by_key: dict[str, list] = {}
-    for k_row in keys:
-        key = k_row["key"]
-        rows = conn.execute("""
-            SELECT value FROM metrics WHERE exp_id=? AND key=?
-            ORDER BY COALESCE(step, 0) DESC LIMIT ?
-        """, (exp_id, key, max_points)).fetchall()
-        by_key[key] = [r["value"] for r in reversed(rows)]
-    return by_key
-
-
-def _downsample_points(points: list[dict], max_points: int = 1500) -> list[dict]:
-    """Downsample a metric series using min-max bucketing to preserve peaks/valleys.
-
-    Splits points into buckets and keeps the min and max value point from each,
-    plus always keeps the first and last points. This preserves the visual shape
-    of the data far better than simple every-Nth sampling.
-    """
-    n = len(points)
-    if n <= max_points:
-        return points
-
-    # Always keep first and last
-    result = [points[0]]
-    # Number of buckets (each contributes up to 2 points: min + max)
-    num_buckets = (max_points - 2) // 2
-    bucket_size = (n - 2) / num_buckets
-
-    for i in range(num_buckets):
-        start = int(1 + i * bucket_size)
-        end = int(1 + (i + 1) * bucket_size)
-        bucket = points[start:end]
-        if not bucket:
-            continue
-        min_pt = min(bucket, key=lambda p: p["value"])
-        max_pt = max(bucket, key=lambda p: p["value"])
-        # Add in step order so chart stays chronological
-        if min_pt is max_pt:
-            result.append(min_pt)
-        else:
-            pair = sorted([min_pt, max_pt],
-                          key=lambda p: p["step"] if p["step"] is not None else 0)
-            result.extend(pair)
-
-    result.append(points[-1])
-    return result
 
 
 # One metric point as the charts endpoint returns it.
@@ -1635,26 +1606,6 @@ def get_metrics_series(conn, exp_id: str, max_points: int = 500) -> dict[str, li
                 conn, exp_id, k["key"], k["lo"], k["hi"], num_buckets)
 
     return canonicalize_run_keys(out, alias_map())
-
-
-def get_metrics_summary(conn, exp_id: str) -> list[dict]:
-    """Get min/max/count/last for each metric key, split by source."""
-    rows = conn.execute("""
-        SELECT key, COALESCE(source, 'auto') as src,
-               MIN(value) as min_v, MAX(value) as max_v, COUNT(*) as n,
-               (SELECT value FROM metrics m2 WHERE m2.exp_id=metrics.exp_id
-                AND m2.key=metrics.key AND COALESCE(m2.source, 'auto')=COALESCE(metrics.source, 'auto')
-                ORDER BY COALESCE(step,-1) DESC, ts DESC, rowid DESC LIMIT 1) as last_v
-        FROM metrics WHERE exp_id=? GROUP BY key, COALESCE(source, 'auto') ORDER BY key, src
-    """, (exp_id,)).fetchall()
-    results = []
-    for m in rows:
-        results.append({
-            "key": m["key"], "last": m["last_v"],
-            "min": m["min_v"], "max": m["max_v"], "n": m["n"],
-            "source": m["src"],
-        })
-    return results
 
 
 def _best_metrics_batch(conn, exp_ids: list[str], amap=None,
@@ -2124,51 +2075,145 @@ def get_stats(conn) -> dict[str, Any]:
 
 # ── Tags ──────────────────────────────────────────────────────────────────────
 
+# Tags and studies are the same shape — a JSON list of labels in one column —
+# so they share one implementation, parametrised by column. Both read through
+# `_json_list`; the studies copies used a bare `json.loads` and skipped a whole
+# row on a malformed value where tags salvaged it.
+_LABEL_COLUMNS = ("tags", "studies")
+
+
+def _label_column(column: str) -> str:
+    if column not in _LABEL_COLUMNS:  # interpolated into SQL below
+        raise ValueError(f"not a label column: {column!r}")
+    return column
+
+
+def _label_rows(conn, column: str, extra: str = "") -> list:
+    col = _label_column(column)
+    return conn.execute(
+        f"SELECT id, {col}{extra} FROM experiments "
+        f"WHERE deleted_at IS NULL AND {col} IS NOT NULL AND {col} != '[]'"
+    ).fetchall()
+
+
+def _label_counts(conn, column: str) -> dict[str, int]:
+    """``{label: run count}`` over non-trashed runs."""
+    counts: dict[str, int] = {}
+    for r in _label_rows(conn, column):
+        for name in _json_list(r[column], f"get_all_{column}"):
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
+def _set_labels(conn, column: str, exp_id: str, labels: list[str]):
+    col = _label_column(column)
+    conn.execute(
+        f"UPDATE experiments SET {col}=?, updated_at=? WHERE id=?",
+        (json.dumps(labels), now_iso(), exp_id)
+    )
+
+
+def remove_label_global_counts(conn, column: str, label: str) -> dict:
+    """Remove *label* from every run (trashed included).
+
+    Returns ``{"runs": live runs changed, "trashed": trashed runs changed}``,
+    as ``merge_label_global`` does: the dashboard's confirm counts live runs,
+    so its toast must too, with the trashed ones said apart.
+
+    Scans in Python rather than ``LIKE '%"label"%'``: ``json.dumps`` escapes
+    non-ASCII and quotes, so the stored spelling of ``café`` never matched the
+    pattern and the label silently survived.
+    """
+    col = _label_column(column)
+    rows = conn.execute(
+        f"SELECT id, {col}, deleted_at FROM experiments "
+        f"WHERE {col} IS NOT NULL AND {col} != '[]'"
+    ).fetchall()
+    runs = trashed = 0
+    for r in rows:
+        labels = _json_list(r[col], f"remove_{column}_global")
+        if label in labels:
+            _set_labels(conn, column, r["id"], [x for x in labels if x != label])
+            if r["deleted_at"] is None:
+                runs += 1
+            else:
+                trashed += 1
+    return {"runs": runs, "trashed": trashed}
+
+
+def _remove_label_global(conn, column: str, label: str) -> int:
+    """Remove *label* from every run (trashed included). Returns runs changed."""
+    counts = remove_label_global_counts(conn, column, label)
+    return counts["runs"] + counts["trashed"]
+
+
+def remove_label_bulk(conn, column: str, label: str, ids: list[str]) -> tuple[int, int]:
+    """Remove *label* from the runs in *ids*. Returns ``(removed, absent)``.
+
+    *absent* counts runs that did not carry it, so "removed from 3 (1 didn't
+    have it)" never reads as a failure. Unknown ids are skipped silently.
+    """
+    col = _label_column(column)
+    removed = absent = 0
+    for eid in ids:
+        exp = find_experiment(conn, str(eid), f"id, {col}")
+        if not exp:
+            continue
+        labels = _json_list(exp[col], f"remove_{column}_bulk")
+        if label not in labels:
+            absent += 1
+            continue
+        _set_labels(conn, column, exp["id"], [x for x in labels if x != label])
+        removed += 1
+    return removed, absent
+
+
+def merge_label_global(conn, column: str, source: str, target: str) -> dict:
+    """Replace *source* by *target* on every run, trashed included.
+
+    In each changed run *source* becomes *target* at source's position and
+    later duplicates of *target* are dropped, so a rename is a merge into a
+    name nobody has yet. Returns ``{"runs": live runs changed, "trashed":
+    trashed runs changed}``.
+    """
+    col = _label_column(column)
+    rows = conn.execute(
+        f"SELECT id, {col}, deleted_at FROM experiments "
+        f"WHERE {col} IS NOT NULL AND {col} != '[]'"
+    ).fetchall()
+    runs = trashed = 0
+    for r in rows:
+        labels = _json_list(r[col], f"merge_{column}_global")
+        if source not in labels:
+            continue
+        merged: list[str] = []
+        for x in labels:
+            x = target if x == source else x
+            if x == target and target in merged:
+                continue
+            merged.append(x)
+        _set_labels(conn, column, r["id"], merged)
+        if r["deleted_at"] is None:
+            runs += 1
+        else:
+            trashed += 1
+    return {"runs": runs, "trashed": trashed}
+
+
 def get_all_tags(conn) -> list[dict]:
     """Get all tags with usage counts, sorted by frequency. Skips trashed experiments."""
-    rows = conn.execute(
-        "SELECT tags FROM experiments "
-        "WHERE deleted_at IS NULL AND tags IS NOT NULL AND tags != '[]'"
-    ).fetchall()
-    counts: dict[str, int] = {}
-    for r in rows:
-        try:
-            for t in json.loads(r["tags"] or "[]"):
-                counts[t] = counts.get(t, 0) + 1
-        except (json.JSONDecodeError, ValueError, TypeError) as e:
-            print(f"[exptrack] warning: malformed tags row in get_all_tags: {e}",
-                  file=sys.stderr)
+    counts = _label_counts(conn, "tags")
     return [{"name": t, "count": c} for t, c in sorted(counts.items(), key=lambda x: -x[1])]
 
 
 def update_experiment_tags(conn, exp_id: str, tags: list[str]):
     """Update tags for an experiment."""
-    from datetime import datetime, timezone
-    conn.execute(
-        "UPDATE experiments SET tags=?, updated_at=? WHERE id=?",
-        (json.dumps(tags), datetime.now(timezone.utc).isoformat(), exp_id)
-    )
+    _set_labels(conn, "tags", exp_id, tags)
 
 
 def remove_tag_global(conn, tag: str) -> int:
     """Remove a tag from all experiments. Returns count of affected experiments."""
-    rows = conn.execute(
-        "SELECT id, tags FROM experiments WHERE tags LIKE ?",
-        (f'%"{tag}"%',)
-    ).fetchall()
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).isoformat()
-    count = 0
-    for r in rows:
-        tags = _json_list(r["tags"], "remove_tag_global")
-        if tag in tags:
-            tags = [t for t in tags if t != tag]
-            conn.execute(
-                "UPDATE experiments SET tags=?, updated_at=? WHERE id=?",
-                (json.dumps(tags), now, r["id"])
-            )
-            count += 1
-    return count
+    return _remove_label_global(conn, "tags", tag)
 
 
 # ── Timeline ──────────────────────────────────────────────────────────────────
@@ -2464,7 +2509,6 @@ def finish_experiment(conn, exp_id_prefix: str) -> dict:
 
     Used by both CLI cmd_finish and dashboard api_finish.
     """
-    from datetime import datetime, timezone
     resolved = resolve_experiment_id(conn, exp_id_prefix)
     exp = conn.execute(
         "SELECT id, name, status, created_at FROM experiments WHERE id = ?",
@@ -2475,7 +2519,7 @@ def finish_experiment(conn, exp_id_prefix: str) -> dict:
     if exp["status"] == "done":
         return {"ok": True, "id": exp["id"], "name": exp["name"],
                 "status": "done", "message": "already done", "duration_s": None}
-    now = datetime.now(timezone.utc).isoformat()
+    now = now_iso()
     # The shared rule, so a run finished from the dashboard records the same
     # duration it would have recorded finishing itself.
     from .db import accumulated_duration
@@ -2494,7 +2538,6 @@ def finish_experiment(conn, exp_id_prefix: str) -> dict:
 
 def append_note(conn, exp_id_prefix: str, text: str) -> dict:
     """Append text to an experiment's notes. Returns result dict."""
-    from datetime import datetime, timezone
     exp = find_experiment(conn, exp_id_prefix, "id, notes")
     if not exp:
         return {"error": "not found"}
@@ -2503,19 +2546,18 @@ def append_note(conn, exp_id_prefix: str, text: str) -> dict:
     new_notes = join_notes(existing, text)
     conn.execute(
         "UPDATE experiments SET notes=?, updated_at=? WHERE id=?",
-        (new_notes, datetime.now(timezone.utc).isoformat(), exp["id"])
+        (new_notes, now_iso(), exp["id"])
     )
     return {"ok": True, "notes": new_notes}
 
 
 def replace_notes(conn, exp_id_prefix: str, text: str) -> dict:
     """Replace an experiment's notes entirely. Records old notes in timeline."""
-    from datetime import datetime, timezone
     exp = find_experiment(conn, exp_id_prefix, "id, notes")
     if not exp:
         return {"error": "not found"}
     old_notes = exp["notes"] or ""
-    now = datetime.now(timezone.utc).isoformat()
+    now = now_iso()
     # Record note edit in timeline for history
     if old_notes and old_notes != text:
         try:
@@ -2551,14 +2593,9 @@ def get_batch_export_data(conn, exp_ids: list[str] | None = None,
             "SELECT id FROM experiments WHERE deleted_at IS NULL ORDER BY created_at DESC"
         ).fetchall()
     elif exp_ids:
-        rows = []
-        for eid in exp_ids:
-            r = conn.execute(
-                "SELECT id FROM experiments WHERE id LIKE ?",
-                (eid + "%",)
-            ).fetchone()
-            if r:
-                rows.append(r)
+        # The shared escaped resolver: a raw `LIKE prefix%` read `_` as a
+        # wildcard and exported an arbitrary one of several matching runs.
+        rows = resolve_experiment_rows(conn, exp_ids)
     else:
         return []
     return [get_export_data(conn, r["id"], full=full, artifact_limit=artifact_limit)
@@ -2660,6 +2697,50 @@ def _fmt_duration(seconds) -> str:
         parts = ([f"{h} h"] if h else []) + ([f"{m} m"] if h or m else []) + [f"{sec} s"]
         text += f" ({' '.join(parts)})"
     return text
+
+
+# Parameters and Variables three pairs across. One row per pair made a run
+# with 60 settings a 60-row table — most of an export's height, in a narrow
+# strip down the left of the page. A long key or value (a path) would squeeze
+# every column, so it gets its own row below the grid. Nothing is dropped.
+PAIR_GRID_MIN = 7
+PAIR_GRID_COLS = 3
+PAIR_GRID_LONG = 32
+
+
+def pair_grid(pairs: list[tuple[str, str]]) -> tuple[list[list[str]], list[tuple[str, str]]]:
+    """(*rows*, *long*): the short pairs ``PAIR_GRID_COLS`` across, filled down
+    each column so the order reads like a list, and the pairs too long to
+    share a row. Fewer than ``PAIR_GRID_MIN`` short pairs: no grid, all
+    returned as *long*, i.e. one per row as before."""
+    pairs = list(pairs)
+    short = [p for p in pairs if len(p[0]) <= PAIR_GRID_LONG and len(p[1]) <= PAIR_GRID_LONG]
+    if len(short) < PAIR_GRID_MIN:
+        return [], pairs
+    long_ = [p for p in pairs if len(p[0]) > PAIR_GRID_LONG or len(p[1]) > PAIR_GRID_LONG]
+    n_rows = -(-len(short) // PAIR_GRID_COLS)
+    rows = []
+    for r in range(n_rows):
+        row: list[str] = []
+        for c in range(PAIR_GRID_COLS):
+            i = c * n_rows + r
+            row += list(short[i]) if i < len(short) else ["", ""]
+        rows.append(row)
+    return rows, long_
+
+
+def _md_pairs(title: str, header: list[str], values: dict) -> list[str]:
+    """A Parameters/Variables section: ``pair_grid`` rows, then the long pairs."""
+    grid, long_ = pair_grid([(str(k), _md_value(v)) for k, v in values.items()])
+    lines = [f"## {title}", ""]
+    if grid:
+        lines += _md_table(header * PAIR_GRID_COLS, [[_md_cell(c) for c in r] for r in grid])
+        if long_:
+            lines.append("")
+    if long_:
+        lines += _md_table(header, [[_md_cell(k), _md_cell(v)] for k, v in long_])
+    lines.append("")
+    return lines
 
 
 def _md_table(header: list[str], rows: list[list], align: str = "") -> list[str]:
@@ -2921,17 +3002,9 @@ def format_export_markdown(data: dict, artifact_limit: int = ARTIFACT_LIST_LIMIT
         from .export_render import nest_headings
         lines += ["## Notes", "", nest_headings(data["notes"], 3), ""]
     if data.get("params"):
-        lines += ["## Parameters", ""]
-        lines += _md_table(["Parameter", "Value"],
-                           [[_md_cell(k), _md_cell(_md_value(v))]
-                            for k, v in data["params"].items()])
-        lines.append("")
+        lines += _md_pairs("Parameters", ["Parameter", "Value"], data["params"])
     if data.get("variables"):
-        lines += ["## Variables", ""]
-        lines += _md_table(["Name", "Value"],
-                           [[_md_cell(k), _md_cell(_md_value(v))]
-                            for k, v in data["variables"].items()])
-        lines.append("")
+        lines += _md_pairs("Variables", ["Name", "Value"], data["variables"])
     summaries = export_metric_summaries(data)
     if summaries:
         lines += ["## Metrics", ""]
@@ -2996,11 +3069,14 @@ def _md_environment(env: dict | None) -> list[str]:
         ["Platform", _md_code(env.get("platform") or "--")],
     ])
     pkgs = env.get("packages") or {}
-    lines.append("")
+    if pkgs or "packages" in env:
+        lines.append("")
     if pkgs:
         lines += _md_table(["Package", "Version"],
                            [[_md_code(k), _md_code(v)] for k, v in pkgs.items()])
-    else:
+    elif "packages" in env:
+        # No key at all is a skipped package list (export_render.omit_sections),
+        # which must not read as "this run imported nothing".
         lines.append("_No third-party package with a version was imported._")
     lines.append("")
     return lines
@@ -3211,44 +3287,21 @@ def format_export_csv(experiments: list[dict], delimiter: str = ",") -> str:
 
 def update_experiment_studies(conn, exp_id: str, studies: list[str]):
     """Set the studies list for an experiment."""
-    from datetime import datetime, timezone
-    conn.execute(
-        "UPDATE experiments SET studies=?, updated_at=? WHERE id=?",
-        (json.dumps(studies), datetime.now(timezone.utc).isoformat(), exp_id)
-    )
+    _set_labels(conn, "studies", exp_id, studies)
 
 
 def get_all_studies(conn) -> list[dict]:
     """Get all studies with usage counts (like get_all_tags). Skips trashed."""
-    rows = conn.execute(
-        "SELECT studies FROM experiments "
-        "WHERE deleted_at IS NULL AND studies IS NOT NULL AND studies != '[]'"
-    ).fetchall()
-    counts: dict[str, int] = {}
-    for r in rows:
-        try:
-            for s in json.loads(r["studies"] or "[]"):
-                counts[s] = counts.get(s, 0) + 1
-        except (json.JSONDecodeError, ValueError, TypeError) as e:
-            print(f"[exptrack] warning: malformed studies row in get_all_studies: {e}",
-                  file=sys.stderr)
-    return [{"name": n, "count": c} for n, c in sorted(counts.items())]
+    return [{"name": n, "count": c}
+            for n, c in sorted(_label_counts(conn, "studies").items())]
 
 
 def get_studies(conn) -> list[dict]:
     """Get studies with summary stats. Skips trashed experiments."""
-    rows = conn.execute(
-        "SELECT id, studies, status, created_at FROM experiments "
-        "WHERE deleted_at IS NULL AND studies IS NOT NULL AND studies != '[]'"
-    ).fetchall()
     study_data: dict[str, list[dict]] = {}
-    for r in rows:
-        try:
-            for s in json.loads(r["studies"] or "[]"):
-                study_data.setdefault(s, []).append(dict(r))
-        except (json.JSONDecodeError, ValueError, TypeError) as e:
-            print(f"[exptrack] warning: malformed studies row in get_studies: {e}",
-                  file=sys.stderr)
+    for r in _label_rows(conn, "studies", ", status, created_at"):
+        for s in _json_list(r["studies"], "get_studies"):
+            study_data.setdefault(s, []).append(dict(r))
 
     result = []
     for name, exps in sorted(study_data.items()):
@@ -3292,28 +3345,12 @@ def remove_from_study(conn, exp_id: str, study_name: str) -> list[str] | None:
 
 def remove_study_global(conn, study_name: str) -> int:
     """Remove a study from all experiments. Returns count of affected rows."""
-    rows = conn.execute(
-        "SELECT id, studies FROM experiments WHERE studies LIKE ?",
-        (f'%"{study_name}"%',)
-    ).fetchall()
-    count = 0
-    for r in rows:
-        try:
-            studies = json.loads(r["studies"] or "[]")
-            if study_name in studies:
-                studies = [s for s in studies if s != study_name]
-                update_experiment_studies(conn, r["id"], studies)
-                count += 1
-        except (json.JSONDecodeError, ValueError, TypeError) as e:
-            print(f"[exptrack] warning: malformed studies row in remove_study_global: {e}",
-                  file=sys.stderr)
-    return count
+    return _remove_label_global(conn, "studies", study_name)
 
 
 def update_experiment_stage(conn, exp_id: str, stage: int, stage_name: str | None = None):
     """Set stage number and optional label for a run."""
-    from datetime import datetime, timezone
-    now = datetime.now(timezone.utc).isoformat()
+    now = now_iso()
     if stage_name is not None:
         conn.execute(
             "UPDATE experiments SET stage=?, stage_name=?, updated_at=? WHERE id=?",
@@ -3359,4 +3396,116 @@ def get_run_source(conn, exp_id: str) -> dict:
     ]
     if files:
         out["kind"], out["files"] = "cells", files
+    return out
+
+
+def previous_run_params(conn, script: str, exclude_id: str, before: str) -> dict | None:
+    """User params of the latest run of *script* that started before *before*
+    and can be a baseline (``_BASELINE_WHERE``) — what a new run's name is
+    compared against. One rule for naming and for the Settings example."""
+    from .utils import is_user_param_key
+    row = conn.execute(
+        f"SELECT id FROM experiments WHERE script=? AND id != ? AND created_at <= ? "
+        f"AND {_BASELINE_WHERE} ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        (script, exclude_id, before),
+    ).fetchone()
+    if not row:
+        return None
+    params = get_params_batch(conn, [row["id"]]).get(row["id"], {})
+    return {k: v for k, v in params.items() if is_user_param_key(k)}
+
+
+def recent_varying_keys(conn, script: str, exclude_id: str, before: str,
+                        n: int = 8) -> list[str]:
+    """Settings whose value differs among the last *n* runs of *script* that
+    could be a baseline — the axes of the sweep a new run is probably part of.
+
+    Naming by "what differs from the previous run" alone named a nested
+    sweep's inner runs by the inner setting only: `for lr: for bs:` gave four
+    runs called `train_bs128`, one per lr, told apart by nothing but the id.
+    """
+    from .utils import is_user_param_key
+    rows = conn.execute(
+        f"SELECT id FROM experiments WHERE script=? AND id != ? AND created_at <= ? "
+        f"AND {_BASELINE_WHERE} ORDER BY created_at DESC, rowid DESC LIMIT ?",
+        (script, exclude_id, before, n),
+    ).fetchall()
+    if len(rows) < 2:
+        return []
+    batch = get_params_batch(conn, [r["id"] for r in rows])
+    seen: dict[str, set] = {}
+    for r in rows:
+        params = batch.get(r["id"], {})
+        for k in {k for p in batch.values() for k in p}:
+            if is_user_param_key(k):
+                seen.setdefault(k, set()).add(json.dumps(params.get(k), sort_keys=True,
+                                                         default=str))
+    return sorted(k for k, vals in seen.items() if len(vals) > 1)
+
+
+def naming_scripts(conn, recent: int = 20, only: str = "") -> list[dict]:
+    """Every script with runs, as Settings → Run names lists it (or just
+    *only*, by its ``script_key``).
+
+    A run is listed under the script that names it — its ``run-start
+    --script`` hint (``_naming_script``) when it has one. Each entry: the
+    settings chosen for it, the settings its *recent* latest runs have (what
+    the picker offers), and the name its latest run would get now.
+
+    Grouped in SQL first: the dashboard calls this on every Settings open
+    and preview, and path resolution per run was a filesystem call per run.
+    """
+    from .naming import _keys_by_script, make_run_name, script_key
+    from .utils import is_user_param_key
+    groups = conn.execute(
+        "SELECT e.script AS script, p.value AS hint, COUNT(*) AS n "
+        "FROM experiments e LEFT JOIN params p "
+        "  ON p.exp_id = e.id AND p.key = '_naming_script' "
+        "WHERE e.deleted_at IS NULL AND e.script IS NOT NULL AND e.script != '' "
+        "GROUP BY e.script, p.value"
+    ).fetchall()
+    by_key: dict[str, list] = {}
+    for g in groups:
+        hint = _safe_json(g["hint"]) if g["hint"] is not None else None
+        basis = hint if isinstance(hint, str) and hint else g["script"]
+        by_key.setdefault(script_key(basis), []).append((g["script"], g["hint"], g["n"], basis))
+    chosen_all = _keys_by_script()
+    out = []
+    for key, members in by_key.items():
+        if only and key != only:
+            continue
+        runs = []
+        for script, hint, _n, basis in members:
+            if hint is None:
+                rows = conn.execute(
+                    "SELECT e.id, e.created_at, e.rowid AS rid FROM experiments e "
+                    "WHERE e.script=? AND e.deleted_at IS NULL AND NOT EXISTS "
+                    "(SELECT 1 FROM params p WHERE p.exp_id=e.id AND p.key='_naming_script') "
+                    "ORDER BY e.created_at DESC, e.rowid DESC LIMIT ?", (script, recent)).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT e.id, e.created_at, e.rowid AS rid FROM experiments e JOIN params p "
+                    "ON p.exp_id=e.id AND p.key='_naming_script' AND p.value=? "
+                    "WHERE e.script=? AND e.deleted_at IS NULL "
+                    "ORDER BY e.created_at DESC, e.rowid DESC LIMIT ?", (hint, script, recent)).fetchall()
+            runs += [(r["created_at"], r["rid"], r["id"], script, basis) for r in rows]
+        runs.sort(reverse=True)
+        runs = runs[:recent]
+        params = get_params_batch(conn, [r[2] for r in runs])
+        keys: list[str] = []
+        for r in runs:
+            for k in params.get(r[2], {}):
+                if is_user_param_key(k) and k not in keys:
+                    keys.append(k)
+        created, _rid, latest_id, latest_script, latest_basis = runs[0]
+        prev = previous_run_params(conn, latest_script, latest_id, created)
+        # The same inputs a real run's name gets, the sweep's axes included,
+        # so the example is the name the next run would actually receive.
+        varying = recent_varying_keys(conn, latest_script, latest_id, created)
+        example = make_run_name(latest_basis, params.get(latest_id, {}),
+                                uid=latest_id, prev_params=prev, varying=varying)
+        chosen = chosen_all.get(key) or chosen_all.get(key.rsplit("/", 1)[-1]) or []
+        out.append({"script": key, "keys": list(chosen), "param_keys": sorted(keys),
+                    "example": example, "runs": sum(m[2] for m in members)})
+    out.sort(key=lambda e: e["script"])
     return out

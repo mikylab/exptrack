@@ -17,7 +17,7 @@ def test_step_less_metrics_report_the_last_value_not_the_first(tmp_project):
     """With every step NULL the `last` subquery's ORDER BY tied, and SQLite
     returned insert order — so `show` said 0.1 while the table said 0.9."""
     from exptrack.core import Experiment, get_db
-    from exptrack.core.queries import get_experiment_detail, get_metrics_summary
+    from exptrack.core.queries import get_experiment_detail
 
     exp = Experiment(script="train.py")
     for v in (0.1, 0.5, 0.9):
@@ -28,9 +28,6 @@ def test_step_less_metrics_report_the_last_value_not_the_first(tmp_project):
     detail = get_experiment_detail(conn, exp.id)
     acc = next(m for m in detail["metrics"] if m["key"] == "acc")
     assert acc["last"] == 0.9
-
-    summary = next(m for m in get_metrics_summary(conn, exp.id) if m["key"] == "acc")
-    assert summary["last"] == 0.9
 
 
 def test_the_same_value_captured_two_ways_is_not_a_param_change(tmp_project):

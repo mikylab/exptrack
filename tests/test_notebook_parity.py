@@ -55,7 +55,7 @@ def test_promoting_a_branch_does_not_duplicate_it_on_the_next_run_all(tmp_projec
     sm.checkpoint("base")
     nid = sm.branch("tryA")
     sm.record_cell("train()", "")
-    from exptrack.sessions.manager import promote_to_checkpoint
+    from exptrack.sessions.lifecycle import promote_to_checkpoint
     promote_to_checkpoint(nid)
 
     sm.checkpoint("base")

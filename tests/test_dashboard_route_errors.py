@@ -190,3 +190,58 @@ def test_run_post_passes_result_and_checkpoints():
     DashboardHandler._run_post(cap, lambda: {"ok": True}, conn=object())
     assert cap.sent == {"ok": True}
     assert cap.checkpointed is True
+
+
+class _RollbackConn:
+    def __init__(self):
+        self.rolled_back = 0
+
+    def rollback(self):
+        self.rolled_back += 1
+
+
+def test_run_post_handler_exception_rolls_back():
+    """A route that raises after writing part of a batch must not leave the
+    write pending on the thread's connection, where the next request's
+    commit would save it."""
+    from exptrack.dashboard.handler import DashboardHandler
+
+    cap, conn = _CapHandler(), _RollbackConn()
+
+    def boom():
+        raise RuntimeError("half a batch")
+
+    with pytest.raises(RuntimeError):
+        DashboardHandler._run_post(cap, boom, conn=conn)
+    assert conn.rolled_back == 1 and cap.sent is None and cap.checkpointed is False
+
+
+def test_run_post_handler_ambiguous_prefix_rolls_back():
+    from exptrack.core.queries import AmbiguousPrefixError
+    from exptrack.dashboard.handler import DashboardHandler
+
+    cap, conn = _CapHandler(), _RollbackConn()
+
+    def handler():
+        raise AmbiguousPrefixError("ambiguous", [("ab1", "x"), ("ab2", "y")])
+
+    DashboardHandler._run_post(cap, handler, conn=conn)
+    assert conn.rolled_back == 1 and "error" in cap.sent
+
+
+def test_run_post_handler_rollback_on_a_real_connection(tmp_project):
+    """End to end on SQLite: the uncommitted insert is gone afterwards."""
+    from exptrack.dashboard.handler import DashboardHandler
+
+    conn = get_db()
+    ts = "2026-01-01T00:00:00"
+
+    def half_batch():
+        conn.execute("INSERT INTO experiments (id,name,status,created_at,updated_at) "
+                     "VALUES (?,?,?,?,?)", ("half1", "half1", "done", ts, ts))
+        raise RuntimeError("second half failed")
+
+    with pytest.raises(RuntimeError):
+        DashboardHandler._run_post(_CapHandler(), half_batch, conn=conn)
+    conn.commit()   # what the next request on this thread would do
+    assert conn.execute("SELECT COUNT(*) FROM experiments WHERE id='half1'").fetchone()[0] == 0

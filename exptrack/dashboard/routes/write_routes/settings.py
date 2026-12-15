@@ -6,6 +6,8 @@ and result types.
 """
 from __future__ import annotations
 
+import re
+
 from ._shared import body_int, body_str
 
 
@@ -135,3 +137,83 @@ def api_set_primary_metric(conn, body: dict) -> dict:
     return pm.set_primary_metric(conn, body_str(body, "level") or "project",
                                  body_str(body, "key"), goal,
                                  study=body_str(body, "study"), run=body_str(body, "run"))
+
+
+_DATE_STYLES = {"mdy", "readable", "numeric", "none"}
+_SAFE_DIR = re.compile(r"^[A-Za-z0-9._+=-]+$")
+
+
+def _clean_naming(body: dict) -> dict | str:
+    """The ``naming`` fields a request may change, validated; or an error."""
+    out: dict = {}
+    if "max_len" in body:
+        try:
+            n = int(body["max_len"])
+        except (TypeError, ValueError):
+            return "max_len must be a whole number"
+        if not 16 <= n <= 200:
+            return "max_len must be between 16 and 200"
+        out["max_len"] = n
+    if "date_style" in body:
+        if body["date_style"] not in _DATE_STYLES:
+            return "date_style must be one of: " + ", ".join(sorted(_DATE_STYLES))
+        out["date_style"] = body["date_style"]
+    if "pattern" in body:
+        pat = body["pattern"]
+        if not isinstance(pat, str) or "{script}" not in pat:
+            return "the pattern must contain {script}"
+        out["pattern"] = pat
+    if "generic_dirs" in body:
+        dirs = body["generic_dirs"]
+        if not isinstance(dirs, list) or not all(
+                isinstance(d, str) and _SAFE_DIR.match(d) for d in dirs):
+            return "generic folders must be plain folder names (no slashes)"
+        out["generic_dirs"] = dirs
+    return out
+
+
+def api_set_naming_settings(body: dict) -> dict:
+    """Project-wide run-name settings: pattern, date style, length, generic dirs."""
+    from exptrack.config import load, reload, save
+    clean = _clean_naming(body)
+    if isinstance(clean, str):
+        return {"error": clean}
+    conf = load()
+    naming = dict(conf.get("naming", {}) or {})
+    naming.update(clean)
+    conf["naming"] = naming
+    save(conf)
+    reload()
+    return {"ok": True, "naming": {k: naming.get(k) for k in
+                                   ("pattern", "date_style", "max_len", "generic_dirs")}}
+
+
+def api_set_script_name_keys(conn, body: dict) -> dict:
+    """The settings one script's run names show — the CLI's own setter."""
+    from exptrack.core.naming import set_name_keys
+    from exptrack.core.queries import naming_scripts
+    keys = body.get("keys") or []
+    if not isinstance(keys, list):
+        return {"error": "keys must be a list"}
+    try:
+        set_name_keys(body_str(body, "script"), [str(k) for k in keys])
+    except ValueError as e:
+        return {"error": str(e)}
+    return {"ok": True, "scripts": naming_scripts(conn)}
+
+
+def api_naming_preview(conn, body: dict) -> dict:
+    """The name a script's latest run would get under unsaved settings."""
+    from exptrack.core.naming import naming_override, script_key
+    from exptrack.core.queries import naming_scripts
+    over = body.get("naming") or {}
+    clean = _clean_naming(over) if isinstance(over, dict) else "naming must be an object"
+    if isinstance(clean, str):
+        return {"error": clean}
+    script = body_str(body, "script")
+    if "keys" in body and isinstance(body["keys"], list):
+        clean["keys_by_script"] = {script_key(script): [str(k) for k in body["keys"]]}
+    with naming_override(clean):
+        for entry in naming_scripts(conn, only=script_key(script)):
+            return {"example": entry["example"]}
+    return {"error": f"no runs of {script}"}

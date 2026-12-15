@@ -4,9 +4,6 @@
     overflow-x: auto; max-height: 500px; overflow-y: auto;
     white-space: pre; border: 1px solid var(--border); border-radius: 4px;
   }
-  .diff-add { color: var(--green); }
-  .diff-del { color: var(--red); }
-  .diff-hunk { color: var(--blue); font-weight: 600; }
 
   /* Shared Python token colors (IDE-ish), theme-aware. Used by the Sessions
      cell viewer and every code/diff surface in the experiment detail view.
@@ -92,8 +89,6 @@
   .tl-diff .code-diff { font-size: 11.5px; max-height: none; }
   .code-changes { background: var(--code-bg); border: 1px solid var(--border); padding: 16px; margin-bottom: 20px; font-size: 13px; border-radius: 4px; }
   .code-changes .change-item { margin-bottom: 10px; }
-  .code-changes .change-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 4px; }
-  .code-changes .change-diff { white-space: pre-wrap; }
   /* Empty state: "matched the commit" / "git can't see this file". Muted, not
      amber — none of these is a fault, they just aren't a diff. */
   /* Prose, not code — the panel's mono default makes a sentence hard to read. */
@@ -105,7 +100,6 @@
   .var-changes td { padding: 4px 8px; border-bottom: 1px solid var(--border); vertical-align: top; word-break: break-word; }
   .var-changes td:first-child { width: 30%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .var-changes .var-name { color: var(--blue); font-weight: 500; }
-  .var-changes .var-type { color: var(--muted); font-size: 12px; }
   .var-section-title { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin: 10px 0 6px; }
 
   /* ── Run source (Code › Source) ─────────────────────────────────────── */

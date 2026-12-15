@@ -39,9 +39,9 @@ An experiment can have both.
 
 ### How are run names generated?
 
-Pattern: `{MonDD}_{script}__{params}__{uid}` — e.g. `Jul28_train__lr0.01_bs32__2aac1081`.
+Pattern: `{date}_{script}_{params}_{id}` — e.g. `12.10.26_train_lam0.1_new_one12_a3f2`. The settings are the ones that changed since the script's previous run; a path shows one folder (`experiments/new_one12/models` is `new_one12`); the name stays within 40 characters, and the run page lists every setting it was built from.
 
-Override with `--name` on `exptrack run` or `run-start`. Customize param inclusion via `naming` in [config](configuration.md) (names carry no date by default — the run records when it started; `naming.date_style: "readable"` puts a `Jul28_` prefix back, `"numeric"` the older `MMDD` layout). A run that kept its generated name is flagged, so the dashboard's **Needs naming** filter can find it later.
+Override with `--name` on `exptrack run` or `run-start`. Choose a script's settings with `exptrack name-keys train.py lambda data_dir` (or Settings → Run names in the dashboard); date format, length and pattern are under `naming` in [config](configuration.md). A run that kept its generated name is flagged, so the dashboard's **Needs naming** filter can find it later.
 
 ### Does it capture plots automatically?
 
@@ -71,7 +71,8 @@ A WAL that stays large is worth a look: `exptrack storage` flags one over 10 MB,
 
 The rows are gone — deleting a run removes its metrics, params, artifacts and
 timeline events immediately, and you can verify that with `exptrack storage`
-(the row counts and the per-table bytes both drop). What doesn't change is the
+(the row counts and the per-table bytes both drop). (A plain `exptrack rm`
+moves runs to the Trash and frees nothing yet; `--permanent` is the delete.) What doesn't change is the
 size of the *file*: SQLite puts the freed pages on the database's internal free
 list and reuses them as it grows, rather than handing them back to the operating
 system. Nothing shrinks a SQLite file except a VACUUM.
@@ -80,7 +81,7 @@ So a delete reports what it freed, and `exptrack storage` shows it as part of
 the file:
 
 ```
-$ exptrack rm 9850f7
+$ exptrack rm 9850f7 --permanent
 Deleted 1 experiment(s) (including output files).
   ~4.0 MB freed inside the database file — reusable immediately.
   Run "exptrack clean --vacuum" to return it to the filesystem.
@@ -145,7 +146,11 @@ disk.
 
 - **Database bytes** held by trashed runs and trashed session nodes. Freed by permanently deleting; the pages return to the *filesystem* only after `exptrack clean --vacuum`.
 - **Output files still on disk** — soft delete never touches files. Only removed if you tick "also move files to system Trash" in the permanent-delete confirm, and only for directories no surviving run also claims.
-- **`.exptrack/trash/`** — the fallback directory for files exptrack could not hand to the OS Trash. Nothing but you removes these.
+- **`.exptrack/trash/`** — the fallback directory for files exptrack could not hand to the OS Trash (on Windows, where everything goes). `exptrack tidy --empty-trash` deletes what has been there over 30 days (`tidy.trash_days`); nothing else removes these.
+
+### How do I clean up old runs without losing one I need?
+
+`exptrack tidy` lists what looks safe to remove, grouped, with a size and a reason for each: runs that crashed or were stopped within a minute, identical reruns, old runs nobody marked that aren't among their script's best, older saves in a checkpoint series, and folders in `outputs/` no run owns. It changes nothing. Runs you tagged, noted, renamed, put in a study or session, pinned or starred, and each script's best runs, are never suggested. `exptrack tidy --apply crashed,stale` (or `all`, the run groups) moves runs to the Trash, where `exptrack restore-run` brings them back; checkpoints and orphan folders are applied only by name. The dashboard has the same report under Settings → **Tidy**. Only `exptrack tidy --empty-trash` deletes for good, and only what has been in the Trash over 30 days.
 
 ### Can I track across multiple machines?
 

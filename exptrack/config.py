@@ -28,6 +28,9 @@ DEFAULTS: dict = {
         "argv":        True,
         "notebook":    True,
         "tensorboard": True,   # mirror SummaryWriter scalars/histograms into metrics
+        # `loss=0.08` / `val_acc: 0.96` lines a script printed become metrics
+        # when `exptrack run` ends (never a key the script logged itself).
+        "stdout_metrics": True,
         # Results files `exptrack run` reads metrics from at finish: written
         # during the run, top-level numbers (nested dicts flatten to `a/b`).
         # [] turns it off.
@@ -42,7 +45,17 @@ DEFAULTS: dict = {
     "naming": {
         "max_param_keys": 4,
         "key_max_len":    8,
-        "date_style":     "none",      # "none" | "readable" (Jul28_ prefix) | "numeric" (legacy MMDD)
+        # "mdy" (12.10.26) | "readable" (Dec10) | "numeric" (1210) | "none"
+        "date_style":     "mdy",
+        # Parts of a generated name; {id} is always kept (re-added if missing).
+        "pattern":        "{date}_{script}_{params}_{id}",
+        # Whole settings are dropped from the end until the name fits.
+        "max_len":        40,
+        # {"train.py" or "scripts/train.py": ["lambda", "data_dir"]}
+        "keys_by_script": {},
+        # Folder names skipped when a path setting is shortened to one folder.
+        "generic_dirs":   ["models", "model", "logs", "log", "checkpoints", "ckpt",
+                           "data", "output", "outputs", "results", "runs"],
     },
     "param_redact_patterns": [
         "api.key", "password", "token", "secret", "credential",
@@ -159,6 +172,11 @@ def project_root() -> Path:
 
     A thread bound by ``activate_project`` short-circuits the walk; see the
     comment on ``_tls``.
+
+    ``~/.exptrack`` is ``user_dir()``, not a project marker. Counting it made
+    every directory under home that is outside a repo resolve to home itself,
+    so runs landed in a database beside the user-global registry and no
+    worktrees were discovered.
     """
     override = getattr(_tls, "root", None)
     if override is not None:
@@ -167,8 +185,10 @@ def project_root() -> Path:
     if _root_cache:
         return _root_cache
     cwd = Path.cwd()
+    home = Path(os.path.expanduser("~"))
     for parent in [cwd, *cwd.parents]:
-        if (parent / ".git").exists() or (parent / ".exptrack").exists():
+        if (parent / ".git").exists() or (
+                parent != home and (parent / ".exptrack").exists()):
             _root_cache = parent
             return parent
     _root_cache = cwd
@@ -470,6 +490,7 @@ GITIGNORE_RULES = (
     ".exptrack/dashboard.json",
     ".exptrack/dashboard.log",
     ".exptrack/trash/",
+    ".exptrack/tidy_nudge",
     "outputs/",
 )
 

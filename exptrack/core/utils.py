@@ -66,6 +66,12 @@ def debug_log(msg: str) -> None:
 ID_CHUNK = 400
 
 
+def now_iso() -> str:
+    """The current UTC time as an ISO-8601 string — every stored timestamp."""
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
 def chunked(items, size: int = ID_CHUNK):
     """Yield *items* in lists of at most *size*, for chunked ``IN (…)`` queries."""
     items = list(items)

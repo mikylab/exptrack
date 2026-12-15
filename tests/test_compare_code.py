@@ -52,7 +52,7 @@ def test_compare_notebook_identical_cells_empty(tmp_project):
 
 def test_compare_script_snapshot_diff(tmp_project):
     """Two script runs with different source → a single script-source pair."""
-    from exptrack.capture.script_tracking import capture_script_snapshot
+    from exptrack.core.script_snapshot import capture_script_snapshot
     script = tmp_project / "train.py"
 
     script.write_text("lr = 0.01\n")
@@ -158,7 +158,7 @@ def test_script_snapshot_is_idempotent(tmp_project):
     """__main__ still calls capture_script_snapshot explicitly after
     Experiment.__init__ already did; the second call must be a no-op rather
     than a duplicate timeline event and a second set of params."""
-    from exptrack.capture.script_tracking import capture_script_snapshot
+    from exptrack.core.script_snapshot import capture_script_snapshot
     path = tmp_project / "train.py"
     path.write_text("x = 1\n")
     exp = Experiment(script=str(path))

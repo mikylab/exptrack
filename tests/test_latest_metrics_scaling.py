@@ -98,7 +98,7 @@ def test_stepless_metrics_use_insert_order(db_conn):
 
 
 def test_mixed_sources_flagged(db_conn):
-    from exptrack.core.queries import get_latest_metrics_with_source
+    from exptrack.core.queries import get_latest_metrics_with_source_batch
 
     _exp(db_conn, "e3")
     _series(db_conn, "e3", "loss", 5, source="auto")
@@ -108,17 +108,17 @@ def test_mixed_sources_flagged(db_conn):
     _series(db_conn, "e3", "acc", 5, source="auto")
     db_conn.commit()
 
-    out = get_latest_metrics_with_source(db_conn, "e3")
+    out = get_latest_metrics_with_source_batch(db_conn, ["e3"])["e3"]
     assert out["loss"]["source"] == "mixed"
     assert out["loss"]["value"] == 0.1
     assert out["acc"]["source"] == "auto"
 
 
 def test_batch_matches_single(db_conn):
-    """The batched form is what the experiment list uses; it must agree with
-    the per-experiment form it replaced."""
+    """The batched form is what the experiment list uses; its values must agree
+    with the per-experiment ``get_latest_metrics``."""
     from exptrack.core.queries import (
-        get_latest_metrics_with_source,
+        get_latest_metrics,
         get_latest_metrics_with_source_batch,
     )
 
@@ -130,8 +130,9 @@ def test_batch_matches_single(db_conn):
     db_conn.commit()   # "c" logs nothing
 
     batch = get_latest_metrics_with_source_batch(db_conn, ["a", "b", "c"])
-    assert batch == {eid: get_latest_metrics_with_source(db_conn, eid)
-                     for eid in ("a", "b", "c")}
+    values = {e: {k: v["value"] for k, v in m.items()} for e, m in batch.items()}
+    assert values == {eid: get_latest_metrics(db_conn, eid) for eid in ("a", "b", "c")}
+    assert batch["b"]["loss"]["source"] == "pipeline"
     assert batch["c"] == {}
 
 

@@ -26,6 +26,7 @@ function toggleSidebar() {
   if (!sb) return;
   sb.classList.toggle('collapsed');
   _storageSet(_SIDEBAR_KEY, sb.classList.contains('collapsed') ? 'collapsed' : 'open');
+  if (!sb.classList.contains('collapsed')) _revealOpenRun();
   const countEl = document.getElementById('sidebar-count');
   if (countEl) countEl.textContent = allExperiments.length + ' exp';
 }
@@ -55,30 +56,99 @@ function renderRangeChips() {
   const chips = [
     {label: 'All time', val: ''},
     {label: 'Today', val: 'today'},
+    {label: 'Yesterday', val: 'yesterday'},
     {label: '7d', val: '7d'},
     {label: '30d', val: '30d'},
   ];
+  const key = _rangeKey(dateRange);
   el.innerHTML = chips.map(c =>
-    '<button class="' + (dateRange === c.val ? 'active' : '') + '" data-range="'
+    '<button class="' + (key === c.val ? 'active' : '') + '" data-range="'
     + c.val + '" onclick="setDateRange(\'' + c.val + '\')">' + c.label + '</button>'
-  ).join('');
+  ).join('')
+    + '<button class="' + (key === 'custom' ? 'active' : '') + '" data-range="custom"'
+    + ' onclick="openCustomRange(this)" title="Pick the days to show">'
+    + esc(key === 'custom' ? customRangeLabel(dateRange) : 'Custom…') + '</button>';
 }
 
-function _renderExpCard(e) {
-  const active = currentDetailId === e.id ? ' active' : '';
+// ── The open run in the rail ─────────────────────────────────────────────────
+// The run on screen, or '' when the canvas holds anything else. Everything the
+// rail does about "the open run" — the mark, the pin, the compare buttons —
+// keys on this rather than `currentDetailId`, which stays set under Compare,
+// the matrix and Trash and would mark (or compare against) a run nobody is
+// looking at.
+// Set by refreshDetail once a run's data has loaded under its full id. Until
+// then the "open run" may be a `#run=<prefix>` or an id that turns out not to
+// exist, and comparing against it would fail.
+let _detailLoadedId = '';
+function _openRunId() {
+  const el = document.getElementById('detail-view');
+  if (!currentDetailId || currentDetailId !== _detailLoadedId) return '';
+  if (!el || el.style.display === 'none') return '';
+  if (document.body.classList.contains('sessions-active') ||
+      document.body.classList.contains('trash-active')) return '';
+  return currentDetailId;
+}
+
+// The open run always has a card: when the rail's filters hide it but it is
+// loaded, it is pinned above the list. Not loaded at all (a deep link to an old
+// run) pins nothing — Tools → "Compare with other runs…" still finds it.
+function _railWithOpenRun(filtered, all, openId) {
+  if (!openId || filtered.some(e => e.id === openId)) return {list: filtered, pinned: null};
+  return {list: filtered, pinned: all.find(e => e.id === openId) || null};
+}
+
+// What "Compare with open run" compares: the open run first, then the ticked
+// runs, once each. The tick set itself is never changed — it belongs to the
+// table and rail (dashboard-views.md).
+function _openRunCompareTargets(openId, selected) {
+  if (!openId) return [];
+  return [openId, ...[...selected].filter(id => id !== openId)];
+}
+
+// Names put the setting that tells runs apart at the end, which a one-line
+// ellipsis cut first; let them wrap, preferably at the `_` between parts.
+function _wrapNameHtml(name) {
+  return esc(name).replace(/_/g, '_<wbr>');
+}
+
+// Scrolls the open run's card into view — on entering a run and on opening the
+// rail, never on a poll or a repaint, so the reader's scroll stays theirs.
+function _revealOpenRun() {
+  const card = document.querySelector('#exp-list .exp-card.active');
+  if (card && card.scrollIntoView) card.scrollIntoView({block: 'nearest'});
+}
+
+async function compareWithOpenRun(id) {
+  const open = _openRunId();
+  if (!open) { owlSay('Open a run first, then compare it with this one.'); return; }
+  await compareRuns([open, id], 'run');
+}
+
+function _renderExpCard(e, openId) {
+  const isOpen = !!openId && openId === e.id;
+  const active = isOpen ? ' active' : '';
   const statusCls = 'status-' + e.status;
   const isSelected = selectedIds.has(e.id);
+  const id = escJsAttr(e.id);
   const cbHtml = '<label style="display:inline-flex;align-items:center;cursor:pointer;padding:2px" onclick="event.stopPropagation()"><input type="checkbox" class="exp-card-cb" ' + (isSelected?'checked':'') +
-    ' onclick="toggleSelection(\'' + e.id + '\')" title="Select"></label>';
+    ' onclick="toggleSelection(\'' + id + '\')" title="Select"></label>';
   const tagsHtml = (e.tags||[]).length ? '<div class="exp-card-tags">' + (e.tags||[]).map(t=>'<span class="tag">#'+esc(t)+'</span>').join('') + '</div>' : '';
   const cardStudiesHtml = (e.studies||[]).length ? '<div class="exp-card-tags">' + (e.studies||[]).map(g=>'<span class="tag" style="background:rgba(44,90,160,0.1);color:var(--blue)">'+esc(g)+'</span>').join('') + '</div>' : '';
   const cardHl = getHighlightStudy(e);
   const cardHlStyle = cardHl ? ' style="border-left:3px solid ' + cardHl.border + ';background:' + cardHl.bg + '"' : '';
-  return '<div class="exp-card' + active + '"' + cardHlStyle + ' onclick="showDetail(\'' + e.id + '\')">' +
+  // The open run's card marks it; clicking it brings it into view rather than
+  // closing the run (that toggle surprised once the card is ringed and pinned).
+  const open = isOpen ? '_revealOpenRun()' : 'showDetail(\'' + id + '\')';
+  const nameClick = isOpen ? '_revealOpenRun()' : 'onRowClick(\'' + id + '\')';
+  const cmp = openId && !isOpen
+    ? '<button class="exp-card-cmp" onclick="event.stopPropagation();compareWithOpenRun(\'' + id + '\')"'
+      + ' title="Compare this run with the one you have open">Compare</button>'
+    : '';
+  return '<div class="exp-card' + active + '"' + cardHlStyle + ' onclick="' + open + '">' +
     '<div class="exp-card-row1">' + cbHtml +
-    '<span class="status-dot ' + statusCls + '"></span>' +
-    (e.name_is_auto ? '<span class="auto-name-badge" title="Auto-generated name — double-click to rename">auto</span>' : '') +
-    '<span class="exp-card-name" data-rename-slot="' + e.id + '" onclick="event.stopPropagation();onRowClick(\'' + e.id + '\')" ondblclick="event.stopPropagation();cancelRowClick();startInlineRename(\'' + e.id + '\',this)">' + esc(e.name) + '</span></div>' +
+    '<span class="status-dot ' + statusCls + '" title="' + esc(e.status || '') + '"></span>' +
+    '<span class="exp-card-name" data-rename-slot="' + esc(e.id) + '" title="' + esc(e.name) + '" onclick="event.stopPropagation();' + nameClick + '" ondblclick="event.stopPropagation();cancelRowClick();startInlineRename(\'' + id + '\',this)">' + _wrapNameHtml(e.name) + '</span>' +
+    cmp + '</div>' +
     '<div class="exp-card-meta">' +
       esc(e.git_branch || '') + ' &middot; ' + fmtDur(e.duration_s) + ' &middot; ' + fmtDt(e.created_at) +
     '</div>' +
@@ -132,8 +202,14 @@ function renderExpList() {
     ? '<button class="btn-secondary exp-loadmore-btn" onclick="loadMoreExperiments()">Load more</button>'
     : '';
 
+  const openId = _openRunId();
+  const card = e => _renderExpCard(e, openId);
+  const {pinned} = _railWithOpenRun(filtered, allExperiments, openId);
+  const pinHtml = pinned
+    ? '<div class="exp-card-pin-note">Open run (hidden by your filters)</div>' + card(pinned)
+    : '';
   if (!sidebarGroupBy) {
-    list.innerHTML = filtered.map(_renderExpCard).join('') + moreBtn;
+    list.innerHTML = pinHtml + filtered.map(card).join('') + moreBtn;
   } else {
     const expandedSet = mode.set();
     const groups = new Map();
@@ -153,10 +229,15 @@ function renderExpList() {
         '<span class="sidebar-study-count">' + items.length + '</span>' +
       '</div>';
       if (!isCollapsed) {
-        html += items.map(_renderExpCard).join('');
+        html += items.map(card).join('');
+      } else {
+        // A collapsed group still shows the open run, without changing what
+        // the reader chose to keep collapsed.
+        const openItem = items.find(e => e.id === openId);
+        if (openItem) html += card(openItem);
       }
     }
-    list.innerHTML = html + moreBtn;
+    list.innerHTML = pinHtml + html + moreBtn;
   }
 
   // Update sidebar count
@@ -206,6 +287,12 @@ function toggleStudyGroup(key) {
   renderExpList();
 }
 
+let _railMoreOpen = false;
+function toggleRailMoreActions() {
+  _railMoreOpen = !_railMoreOpen;
+  renderSidebarActionsBar();
+}
+
 function renderSidebarActionsBar() {
   const bar = document.getElementById('sidebar-actions-bar');
   if (!bar) return;
@@ -218,20 +305,35 @@ function renderSidebarActionsBar() {
     bar.innerHTML = '';
     return;
   }
+  // Compact on purpose. Every action as a full-width row made the bar ~310px
+  // tall, and on a laptop screen ticking one run left room for a card and a
+  // half of the run list — the list you were ticking from. Compare stays out
+  // front; the bulk actions wait behind "More actions".
   let html = '<div class="sidebar-actions-bar">';
-  html += '<button class="export-btn" onclick="deselectAll()" style="font-weight:500">&times; Deselect All</button>';
-  html += '<div class="action-count">' + n + ' selected</div>';
+  html += '<div class="sab-head"><span class="action-count">' + n + ' selected</span>'
+    + '<button class="sab-clear" onclick="deselectAll()" title="Clear the ticks">&times; Clear</button></div>';
+  // With a run open, the ticked runs compare *with it* — no need to find and
+  // tick the open run as well. The ticks themselves are left as they are.
+  const targets = _openRunCompareTargets(_openRunId(), selectedIds);
+  const withOpen = targets.length >= 2 && !selectedIds.has(targets[0]);
+  if (withOpen) {
+    html += '<button class="primary" onclick="compareRuns(_openRunCompareTargets(_openRunId(), selectedIds), \'run\')"'
+      + ' title="The run you have open, plus the ticked runs">Compare with open run (' + targets.length + ')</button>';
+  }
   if (n >= 2) {
-    html += '<button class="primary" onclick="compareSelected()">Compare (' + n + ')</button>';
-  } else if (n === 1) {
+    html += '<button class="' + (withOpen ? 'export-btn' : 'primary') + '" onclick="compareSelected()">Compare (' + n + ')</button>';
+  } else if (n === 1 && !withOpen) {
     html += '<button class="primary" style="opacity:0.5" disabled title="Select 2+ to compare">Compare (need 2+)</button>';
   }
-  html += '<button class="export-btn" onclick="promptBulkAddToStudy()">Add to Study</button>';
-  html += _buildExportDropdown(n);
-  html += _buildCopyDropdown(n);
-  html += '<button onclick="openBulkPrune()" title="Thin the stored metric points of the selected runs">Prune…</button>';
-  html += '<button onclick="bulkCompact()">Compact</button>';
-  html += '<button class="danger" onclick="sidebarBulkDelete()">Delete (' + n + ')</button>';
+  html += '<button class="sab-more" onclick="toggleRailMoreActions()">More actions ' + (_railMoreOpen ? '▴' : '▾') + '</button>';
+  html += _railMoreOpen ? ('<div class="sab-grid">'
+    + '<button class="export-btn label-box-btn" onclick="openLabelBox([...selectedIds], this)"'
+    + ' title="Add or remove tags and studies on the ticked runs (L)">Label…</button>'
+    + _buildExportDropdown(n) + _buildCopyDropdown(n)
+    + '<button class="export-btn" onclick="openBulkPrune()" title="Thin the stored metric points of the selected runs">Prune…</button>'
+    + '<button class="export-btn" onclick="bulkCompact()">Compact</button>'
+    + '<button class="danger" onclick="sidebarBulkDelete()">Delete (' + n + ')</button>'
+    + '</div>') : '';
   html += '</div>';
   bar.innerHTML = html;
 }
@@ -249,7 +351,8 @@ function renderSidebarActionsBar() {
 // view you raise stays invisible.
 // Background: docs/design/patterns/dashboard-views.md
 const CANVAS_VIEWS = ['welcome-state', 'detail-view', 'compare-view',
-                      'matrix-view', 'trash-view', 'sessions-tab', 'matrix-bar'];
+                      'matrix-view', 'trash-view', 'sessions-tab', 'matrix-bar',
+                      'study-compare-view'];
 const CANVAS_CLASSES = ['sessions-active', 'matrix-active', 'trash-active'];
 
 // Put every canvas view down so the caller can raise exactly its own.
@@ -265,6 +368,9 @@ function releaseCanvas() {
   });
   // The list is down, so its floating selection bar went with it.
   renderSidebarActionsBar();
+  // No run is on screen now: the rail drops the open run's mark and its
+  // compare buttons.
+  renderExpList();
 }
 
 // ── Browser history ──────────────────────────────────────────────────────────
@@ -312,7 +418,7 @@ function _clearViewHash() {
 // Every hash `_restoreViewFromHash` knows — so leaving a view clears exactly
 // what entering one can write, and a new view adds itself in one place.
 function _isViewHash(h) {
-  return ['#compare=', '#run=', '#sessions'].some(p => h.startsWith(p))
+  return ['#compare=', '#run=', '#sessions', '#studies='].some(p => h.startsWith(p))
     || h === '#matrix' || h === '#trash';
 }
 
@@ -363,6 +469,17 @@ async function _restoreViewFromHash() {
   if (hash.startsWith('#compare=')) return restoreCompareFromUrl();
   if (hash === '#matrix') { openParamMatrix(); return true; }
   if (hash === '#trash') { openTrashView(); return true; }
+  if (hash.startsWith('#studies=')) {
+    // Compare studies: restoring the address, so it replaces, never pushes.
+    const st = parseStudyCompareHash(hash);
+    if (!st) {
+      owlSay('That Compare studies link is broken — it needs two or more study ' +
+             'names and a readable match rule. Tick studies in the panel to compare them.');
+      return false;
+    }
+    openStudyCompare(st.studies, Object.assign({}, st, {replaceHash: true}));
+    return true;
+  }
   const sess = /^#sessions(?:=([^&]+))?$/.exec(hash);
   if (sess) {
     let sid = '';

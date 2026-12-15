@@ -274,7 +274,7 @@ def test_cmd_session_trash_empty(session_tree):
 
 def test_cmd_session_empty_trash(session_tree):
     from exptrack.cli.session_cmds import cmd_session_empty_trash, cmd_session_rm_node
-    from exptrack.sessions.manager import list_trashed_nodes
+    from exptrack.sessions.lifecycle import list_trashed_nodes
 
     sid, root_id, cp, br = session_tree
     _capture_output(cmd_session_rm_node, SimpleNamespace(node_id=br[:8], yes=True))
@@ -391,3 +391,47 @@ def test_cmd_session_dispatch_routes_to_show(session_tree):
         cmd_session, SimpleNamespace(session_sub="show", id_or_name=sid)
     )
     assert "after preprocess" in out
+
+
+# ---------------------------------------------------------------------------
+# node id prefixes: ambiguity is refused, LIKE wildcards are literal
+# ---------------------------------------------------------------------------
+
+def _two_nodes_sharing_a_prefix(session_tree):
+    from exptrack.core.db import get_db
+    conn = get_db()
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(session_nodes)")]
+    rest = ", ".join(c for c in cols if c != "id")
+    for new_id in ("abc111", "abc222"):  # two leaf copies of the branch
+        conn.execute(f"INSERT INTO session_nodes (id, {rest}) "
+                     f"SELECT ?, {rest} FROM session_nodes WHERE id=?",
+                     (new_id, session_tree[3]))
+    conn.commit()
+    return conn
+
+
+@pytest.mark.parametrize("cmd,extra", [
+    ("cmd_session_note", {"text": "x"}),
+    ("cmd_session_rename_node", {"label": "x"}),
+    ("cmd_session_rm_node", {"yes": True}),
+    ("cmd_session_purge_node", {"yes": True}),
+])
+def test_ambiguous_node_prefix_is_refused(session_tree, cmd, extra):
+    import exptrack.cli.session_cmds as sc
+    conn = _two_nodes_sharing_a_prefix(session_tree)
+    before = [tuple(r) for r in conn.execute(
+        "SELECT id, label, note, deleted_at FROM session_nodes ORDER BY id")]
+    with pytest.raises(SystemExit) as ei:
+        _capture_output(getattr(sc, cmd), SimpleNamespace(node_id="abc", **extra))
+    assert ei.value.code == 1
+    after = [tuple(r) for r in conn.execute(
+        "SELECT id, label, note, deleted_at FROM session_nodes ORDER BY id")]
+    assert before == after
+
+
+def test_node_prefix_wildcards_are_literal(session_tree):
+    from exptrack.cli.session_cmds import cmd_session_note
+    for prefix in ("%", "_"):
+        with pytest.raises(SystemExit):
+            _capture_output(cmd_session_note,
+                            SimpleNamespace(node_id=prefix, text="x"))

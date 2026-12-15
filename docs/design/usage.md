@@ -10,7 +10,7 @@ exptrack init [project_name]
 
 # Wrap any training script
 exptrack run train.py --lr 0.01 --data train
-# Or: python -m exptrack train.py --lr 0.01
+# Or: python -m exptrack train.py --lr 0.01   (any command works this way too: python -m exptrack run train.py, python -m exptrack ui start)
 
 # Shell/SLURM pipeline integration (single step)
 eval $(exptrack run-start --lr 0.01 --epochs 50)
@@ -68,9 +68,17 @@ exp = Experiment.resume("abc")       # by ID prefix
 #   config "metric_aliases": {"val_acc": ["accuracy"]}   one name for one measurement
 #
 # Recoverable deletes from the terminal
-#   exptrack rm <id> --trash                move to Trash instead of deleting
+#   exptrack rm <id>                        move to Trash (--permanent deletes)
 #   exptrack trash                          list what's in the Trash
 #   exptrack restore-run <id>               bring it back
+#   exptrack tidy                           what looks safe to clean up, and why
+#   exptrack tidy --apply crashed,stale     move those runs to the Trash
+#   exptrack tidy --empty-trash             delete what's been trashed > 30 days
+#
+# Look back and write down what you learned
+#   exptrack recap --since 7d --format md   per script: best result, failures, notes
+#   exptrack note --last "lr too high"      note the run that ended most recently
+#   exptrack top --per-run                  one line per run (default averages seeds)
 #
 # Name the metric runs are judged by (project-wide, or one study / one run)
 #   exptrack primary-metric val_acc                 project default

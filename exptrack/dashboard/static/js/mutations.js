@@ -32,12 +32,11 @@ async function finishExp(id) {
     refreshDetail(id);
     loadStats();
     loadExperiments();
-  } else alert(d.error || 'Failed');
+  } else toast(d.error || 'Failed');
 }
 
 // ── Diff compact / export ────────────────────────────────────────────────────
 
-function fmtFreed(b) { return b > 1024 ? (b/1024).toFixed(1) + ' KB' : b + ' B'; }
 
 function _compactBtnHtml(exp) {
   const cs = exp.compact_status || {};
@@ -50,23 +49,12 @@ function _compactBtnHtml(exp) {
   return '<button class="action-btn" onclick="compactExp(\'' + exp.id + '\')">Compact</button>';
 }
 
-function _compactStatusHtml(exp) {
-  const cs = exp.compact_status || {};
-  const parts = [];
-  if (cs.diff === 'compacted') parts.push('<span style="color:var(--green)">diff stripped</span>');
-  if (cs.cells === 'compacted') parts.push('<span style="color:var(--green)">cells stripped</span>');
-  if (cs.cells === 'shared') parts.push('<span style="color:var(--yellow)">cells shared</span>');
-  if (cs.timeline === 'compacted') parts.push('<span style="color:var(--green)">timeline stripped</span>');
-  if (!parts.length) return '';
-  return '<div style="margin-top:6px;font-size:12px;color:var(--muted)">Compacted: ' + parts.join(', ') + '</div>';
-}
-
 async function compactExp(id) {
   // Dry-run first to show what will be removed
   const preview = await postApi('/api/bulk-compact', {ids: [id], mode: 'deep', dry_run: true});
-  if (preview.error) { alert('Error: ' + preview.error); return; }
+  if (preview.error) { toast('Error: ' + preview.error); return; }
   if (!preview.will_remove || !preview.will_remove.length) {
-    alert('Nothing to compact \u2014 this experiment has no stored diffs or cell data to strip.');
+    toast('Nothing to compact \u2014 this experiment has no stored diffs or cell data to strip.');
     return;
   }
   const msg = 'Compact this experiment?\n\nWill remove:\n'
@@ -76,14 +64,14 @@ async function compactExp(id) {
     + '\n\nThis cannot be undone.';
   if (!confirm(msg)) return;
   const d = await postApi('/api/bulk-compact', {ids: [id], mode: 'deep'});
-  if (d.error) { alert('Compact error: ' + d.error); return; }
+  if (d.error) { toast('Compact error: ' + d.error); return; }
   if (d.ok && d.freed > 0) {
-    owlSay('Compacted! Freed ~' + fmtFreed(d.freed), 'owl-bounce');
+    owlSay('Compacted! Freed ~' + fmtBytes(d.freed), 'owl-bounce');
     await loadExperiments();
     // refreshDetail restores the active tab (and reloads its content) itself.
     await refreshDetail(id);
   } else {
-    alert('Nothing to compact \u2014 already fully compacted.');
+    toast('Nothing to compact \u2014 already fully compacted.');
   }
 }
 
@@ -93,7 +81,7 @@ async function compactDiff(id) {
 
 async function exportDiff(id) {
   const d = await postApi('/api/experiment/' + id + '/export-diff');
-  if (d.error) { alert(d.error); return; }
+  if (d.error) { toast(d.error); return; }
   const blob = new Blob([d.markdown], {type: 'text/markdown'});
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
@@ -123,17 +111,17 @@ async function exportPatch(id) {
 // thing. Export .patch is the way to take it.
 async function copyDiff(id) {
   const d = await postApi('/api/experiment/' + id + '/export-diff', {patch: false});
-  if (!d || d.error) { alert((d && d.error) || 'Could not read the diff.'); return; }
+  if (!d || d.error) { toast((d && d.error) || 'Could not read the diff.'); return; }
   await copyRich(d.markdown, d.html || '', 'the diff');
 }
 
 async function bulkCompact() {
   const ids = [...selectedIds];
-  if (!ids.length) { alert('Select experiments first (click checkboxes in the list).'); return; }
+  if (!ids.length) { toast('Select experiments first (click checkboxes in the list).'); return; }
   const preview = await postApi('/api/bulk-compact', {ids, mode: 'deep', dry_run: true});
-  if (preview.error) { alert('Error: ' + preview.error); return; }
+  if (preview.error) { toast('Error: ' + preview.error); return; }
   if (!preview.will_remove || !preview.will_remove.length) {
-    alert('Nothing to compact \u2014 selected experiments have no stored diffs or cell data.');
+    toast('Nothing to compact \u2014 selected experiments have no stored diffs or cell data.');
     return;
   }
   const msg = 'Compact ' + ids.length + ' experiment(s)?\n\nWill remove:\n'
@@ -142,13 +130,13 @@ async function bulkCompact() {
     + '\n\nThis cannot be undone.';
   if (!confirm(msg)) return;
   const d = await postApi('/api/bulk-compact', {ids, mode: 'deep'});
-  if (d.error) { alert('Compact error: ' + d.error); return; }
+  if (d.error) { toast('Compact error: ' + d.error); return; }
   if (d.ok && d.freed > 0) {
-    owlSay('Compacted ' + d.compacted + ' experiment(s), freed ~' + fmtFreed(d.freed), 'owl-bounce');
+    owlSay('Compacted ' + d.compacted + ' experiment(s), freed ~' + fmtBytes(d.freed), 'owl-bounce');
     await loadExperiments();
     if (currentDetailId) await refreshDetail(currentDetailId);
   } else {
-    alert('Nothing to compact \u2014 already fully compacted.');
+    toast('Nothing to compact \u2014 already fully compacted.');
   }
 }
 
@@ -242,29 +230,14 @@ async function applyBulkPrune() {
 async function addArtifact(id) {
   const label = document.getElementById('art-label-' + id).value.trim();
   const path = document.getElementById('art-path-' + id).value.trim();
-  if (!label && !path) { alert('Provide a label or path'); return; }
+  if (!label && !path) { toast('Provide a label or path'); return; }
   const d = await postApi('/api/experiment/' + id + '/artifact', {label, path});
   if (d.ok) { refreshDetail(id); }
-  else alert(d.error || 'Failed');
+  else toast(d.error || 'Failed');
 }
 
 // ── Edit/delete tags, notes, artifacts ────────────────────────────────────────
 
-
-
-async function deleteTagInline(id, tag) {
-  // Optimistic removal: hide the tag chip immediately
-  const exp = allExperiments.find(e => e.id === id);
-  if (exp) exp.tags = (exp.tags||[]).filter(t => t !== tag);
-  const area = document.getElementById('detail-tags-area');
-  if (area) {
-    area.querySelectorAll('.tag-removable').forEach(el => {
-      if (el.textContent.trim().replace(/×$/, '').trim() === '#' + tag) el.remove();
-    });
-  }
-  const d = await postApi('/api/experiment/' + id + '/delete-tag', {tag});
-  if (d.ok) { loadAllTags(); loadTodos(); loadCommands(); loadExperiments().then(() => refreshDetail(id)); }
-}
 
 
 // Detach a file from this run. The record goes; the file on disk does not —
@@ -277,12 +250,7 @@ async function unlinkArtifact(id, label, path) {
                '(use Delete on the run, or your file manager, for that).')) return;
   const d = await postApi('/api/experiment/' + id + '/delete-artifact', {label, path});
   if (d.ok) { refreshDetail(id); }
-  else alert(d.error || 'Failed');
-}
-
-// Kept: other modules and older inline handlers call this name.
-async function deleteArtifact(id, label, path) {
-  return unlinkArtifact(id, label, path);
+  else toast(d.error || 'Failed');
 }
 
 async function editArtifact(id, oldLabel, oldPath) {
@@ -292,7 +260,7 @@ async function editArtifact(id, oldLabel, oldPath) {
   if (newPath === null) return;
   const d = await postApi('/api/experiment/' + id + '/edit-artifact', {old_label: oldLabel, old_path: oldPath, new_label: newLabel.trim(), new_path: newPath.trim()});
   if (d.ok) { refreshDetail(id); }
-  else alert(d.error || 'Failed');
+  else toast(d.error || 'Failed');
 }
 
 function parseCSV(text, delimiter) {
@@ -330,7 +298,7 @@ function _truncationNote(where, totalBytes) {
 async function viewLogFile(path, label) {
   try {
     const resp = await fetch(fileUrl(path));
-    if (!resp.ok) { alert('Could not load file: ' + resp.statusText); return; }
+    if (!resp.ok) { toast('Could not load file: ' + resp.statusText); return; }
     const text = await resp.text();
     // Whether the server sent a window rather than the file is a fact the row
     // and line counts below both depend on — read it once, don't infer it from
@@ -447,7 +415,7 @@ async function viewLogFile(path, label) {
     const handler = (ev) => { if (ev.key === 'Escape') { overlay.remove(); document.removeEventListener('keydown', handler); } };
     document.addEventListener('keydown', handler);
   } catch(e) {
-    alert('Error loading file: ' + e.message);
+    toast('Error loading file: ' + e.message);
   }
 }
 

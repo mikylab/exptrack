@@ -5,22 +5,8 @@
   .compare-header h3 { font-size: 18px; }
   .back-link { font-family: inherit; font-size: 14px; background: none; border: none; color: var(--blue); cursor: pointer; padding: 2px 0; }
   .back-link:hover { text-decoration: underline; }
-  .compare-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
   .compare-input { display: flex; gap: 10px; margin-bottom: 20px; align-items: flex-end; flex-wrap: wrap; }
-  .cmp-filter-row { margin-bottom: 10px; max-width: 620px; }
-  .cmp-filter {
-    font-family: var(--font-mono); font-size: var(--text-xs);
-    border: 1px solid var(--border); border-radius: var(--radius-sm);
-    padding: 7px 10px; width: 100%;
-    background: var(--surface); color: var(--text-1);
-  }
-  .cmp-filter:focus { outline: none; border-color: var(--accent); }
   .cmp-trunc { margin-top: 6px; margin-bottom: 0; }
-  /* Long, param-annotated option labels need the width and the monospace so the
-     values line up enough to scan. */
-  #cmp-id1, #cmp-id2, #cmp-multi-select { font-family: var(--font-mono); }
-  #cmp-id1, #cmp-id2 { width: 100%; }
-  .compare-selector { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 300px; }
 
   .compare-label { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; color: var(--muted); }
   /* Compare's own controls, matched to the toolbar the rest of the app uses.
@@ -57,7 +43,6 @@
   }
   .compare-input button.primary:hover,
   .cmp-pick-actions .primary:hover { filter: brightness(1.08); color: #fff; }
-  .compare-input .vs-label { font-weight: 600; color: var(--muted); font-size: 16px; padding-bottom: 6px; }
   .differs { color: var(--yellow); font-weight: 600; }
   .diff-added { color: var(--diff-add); background: var(--diff-add-bg); }
   .diff-removed { color: var(--diff-del); background: var(--diff-del-bg); }
@@ -114,27 +99,6 @@
     font-size: 10px; color: var(--muted); margin-top: 3px;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
-  /* A numbered series (one image per test sample) is one row whose cell holds
-     that run's strip. The cell widens for it, and the strip wraps into a small
-     grid rather than one tall column, so both runs' first members stay on the
-     same line as each other. Each item reserves its own box for the same
-     reason the single-image cell does. */
-  .multi-compare-image-cell.is-family { min-width: 260px; max-width: 420px; }
-  .cmp-family-strip {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-    gap: 6px;
-  }
-  .cmp-family-item img {
-    width: 100%; aspect-ratio: 4 / 3; object-fit: contain;
-    background: transparent; border-radius: 4px;
-    border: 1px solid transparent; cursor: pointer;
-  }
-  .cmp-family-item img:hover { border-color: var(--blue); }
-  .cmp-family-count {
-    font-weight: 400; font-size: 11px; color: var(--muted);
-    border: 1px solid var(--border); border-radius: 10px; padding: 1px 7px;
-    margin-left: 6px;
-  }
   .cmp-img-shared-note {
     font-size: 11px; color: var(--yellow); margin: 0 0 4px;
   }
@@ -181,11 +145,6 @@
   border-radius: 4px; cursor: pointer; white-space: nowrap; line-height: 1.4;
 }
 .cmp-pick-actions .primary:disabled { opacity: 0.45; cursor: not-allowed; filter: none; }
-
-/* Pair pickers: the <select> plus its Browse escape hatch. */
-.cmp-select-row { display: flex; gap: 6px; align-items: stretch; }
-.cmp-select-row select { flex: 1 1 auto; min-width: 0; }
-
 
 /* ── The colour key above the charts ──────────────────────────────────────
    Chart.js's own legend can only say as much as the series label does, and a
@@ -300,4 +259,13 @@
     position: sticky; left: 0; z-index: 1; min-width: 190px; max-width: 280px;
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
     background: var(--card-bg); box-shadow: 1px 0 0 var(--border);
+  }
+
+  /* Run columns are headed by what tells the runs apart: in the case it was
+     written, wrapped rather than cut, so the differing part is never the part
+     dropped. (The global th style uppercases with wide tracking.) */
+  #compare-view .params-table th:not(:first-child),
+  #compare-view .metrics-table th:not(:first-child) {
+    text-transform: none; letter-spacing: 0; white-space: normal;
+    overflow-wrap: anywhere; min-width: 110px; max-width: 260px; vertical-align: bottom;
   }

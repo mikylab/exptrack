@@ -478,10 +478,12 @@ def test_the_matrix_never_prints_one_metric_under_another_metrics_heading(tmp_pr
         ids.append(e.id)
 
     m = build_matrix(get_db(), ids)
-    assert m["metric"]["key"] == "loss"
+    # The guess prefers the held-out metric (`val_acc`, which `accuracy` is an
+    # alias of); what matters here is that every row is scored on it.
+    assert m["metric"]["key"] == "val_acc"
     for row in m["rows"]:
-        assert row["primary"]["key"] == "loss", "a row scored on a different metric"
-        assert row["primary"]["final"] < 0.5, "an accuracy value landed in the loss column"
+        assert row["primary"]["key"] == "val_acc", "a row scored on a different metric"
+        assert row["primary"]["final"] > 0.5, "a loss value landed in the accuracy column"
 
 
 def test_a_configured_metric_is_found_under_the_spelling_the_run_logged(tmp_project):

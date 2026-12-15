@@ -45,7 +45,7 @@ in a different terminal, or a parent shell died without delivering SIGHUP and
 the process got reparented to init. Clean up with:
 
 ```bash
-exptrack ui-stop --port 7331    # kills whoever is listening on the port
+exptrack ui stop --port 7331 --force   # stops whoever is listening on the port
 ```
 
 Under the hood this uses `fuser` (Linux) or `lsof` (macOS/BSD) to find the PID

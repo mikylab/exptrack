@@ -15,7 +15,23 @@ from ..core.param_study import MISSING as _MISSING
 from ..core.param_study import params_differ
 from ..core.primary_metric import goal_for_key
 from ..core.utils import is_user_param_key, json_dumps
-from .formatting import STATUS_C, STATUS_I, C, G, M, R, W, Y, bold, col, die, dim, fmt_dt, fmt_dur
+from .formatting import (
+    STATUS_C,
+    STATUS_I,
+    C,
+    G,
+    M,
+    R,
+    W,
+    Y,
+    bold,
+    col,
+    confirm,
+    die,
+    dim,
+    fmt_dt,
+    fmt_dur,
+)
 
 # How many artifacts `exptrack show` lists before summarising the rest. Lower
 # than the export cap: a terminal has a screenful, not a page.
@@ -86,6 +102,41 @@ def _parse_param_filters(specs) -> list:
     return out
 
 
+def _param_keys(experiments) -> set:
+    """Setting names on these runs, as the metric columns compare them."""
+    from ..core.utils import is_user_param_key
+    return {k.lstrip("-") for e in experiments for k in (e.get("params") or {})
+            if is_user_param_key(k)}
+
+
+def _metric_columns(metric_keys: list, experiments, n: int = 3) -> list:
+    """The metrics `ls` shows as columns: ones that are not also a setting's
+    name first. A logged `lr` is the scheduler's last value (`0.000`), and as a
+    column headed LR it read as the learning rate the run was started with."""
+    shadows = _param_keys(experiments)
+    return sorted(metric_keys, key=lambda k: k in shadows)[:n]
+
+
+def _metric_header(key: str, shadows: set) -> str:
+    """A metric's column header; one that shares a setting's name says it was
+    logged, so it is not read as the setting."""
+    if key in shadows:
+        return (key.upper()[:6] + " LOG")[:10]
+    return key.upper()[:10]
+
+
+_LS_NAME_MAX = 48
+
+
+def _fit_name(name: str, width: int) -> str:
+    """*name* in *width* columns; a longer one keeps its head and its tail
+    (the id suffix and the last settings), eliding the middle."""
+    if len(name) <= width:
+        return name
+    tail = width // 3
+    return name[:width - tail - 1] + "…" + name[-tail:]
+
+
 def cmd_ls(args):
     from ..core.queries import list_experiments
     conn = get_db()
@@ -127,13 +178,18 @@ def cmd_ls(args):
         for k in exp.get("metrics", {}):
             if k not in metric_keys:
                 metric_keys.append(k)
-    shown_m = metric_keys[:3]
+    shown_m = _metric_columns(metric_keys, experiments)
+    shadows = _param_keys(experiments)
 
     # Header
-    cols =  [(6,"ID"),(30,"NAME"),(8,"STATUS"),(12,"STARTED"),(7,"TIME"),(10,"BRANCH")]
-    cols += [(11, k.upper()[:10]) for k in shown_m]
+    # As wide as the longest name, up to the 40-char name budget plus its id:
+    # a fixed 30 cut `12.11.26_train_modelresnet_lr0.03_23fd` to
+    # `..._modelresnet_lr0`, dropping exactly the part that tells runs apart.
+    name_w = max(4, min(_LS_NAME_MAX, max(len(e["name"] or "") for e in experiments)))
+    cols =  [(6,"ID"),(name_w,"NAME"),(8,"STATUS"),(12,"STARTED"),(7,"TIME"),(10,"BRANCH")]
+    cols += [(11, _metric_header(k, shadows)) for k in shown_m]
     hdr = "  ".join(bold(col(h.ljust(w), W)) for w, h in cols)
-    print(); print(hdr); print(dim("-" * 100))
+    print(); print(hdr); print(dim("-" * (sum(w for w, _ in cols) + 2 * (len(cols) - 1))))
 
     for exp in experiments:
         sc = STATUS_C.get(exp["status"], W)
@@ -150,7 +206,7 @@ def cmd_ls(args):
 
         vals = [
             col(exp["id"][:6], C),
-            exp["name"][:30],
+            _fit_name(exp["name"] or "", name_w),
             col(f"{si} {exp['status']}", sc),
             fmt_dt(exp["created_at"]),
             fmt_dur(exp["duration_s"]),
@@ -163,6 +219,8 @@ def cmd_ls(args):
         if tags:
             print("  " + dim("   tags: " + " ".join(f"#{t}" for t in tags)))
     print()
+    from .tidy_cmds import print_nudge
+    print_nudge(conn)
 
 
 def cmd_show(args):
@@ -214,6 +272,10 @@ def cmd_show(args):
               + ", ".join(f"{k} {v}" for k, v in pkgs.items()))
     print()
 
+    if exp.get("status") == "failed":
+        _print_failure(exp, sec)
+    _print_changed_since_previous(conn, exp, sec)
+
     params = exp.get("params", {})
     if params:
         sec("Params")
@@ -261,6 +323,81 @@ def cmd_show(args):
     # Show timeline summary if --timeline flag
     if getattr(args, "timeline", False):
         _print_timeline(conn, exp["id"])
+
+
+_FAILURE_TAIL_LINES = 6
+
+
+def _print_changed_since_previous(conn, exp, sec):
+    """What this run changed against the run it is compared with — the same
+    line `exptrack run` prints when it ends and the dashboard's "vs previous"
+    strip (`diff_runs` / `format_run_delta`), so it is still there to read
+    after the terminal is gone."""
+    from ..core.queries import diff_runs, format_run_delta, get_previous_run
+    try:
+        prev = get_previous_run(conn, exp["id"])
+        line = format_run_delta(diff_runs(conn, prev["id"], exp["id"]), prev) if prev else ""
+    except Exception:
+        line = ""
+    if not line:
+        return
+    sec("Changed since previous")
+    print(f"    {line}")
+    print()
+
+
+def _print_failure(exp, sec):
+    """Why a failed run failed, on its page: the last lines of the traceback
+    (where the file + line and the message are), or the short error, or that
+    it was stopped on purpose. It used to say only `status=failed` and leave
+    the reason in stderr.log."""
+    params = exp.get("params", {}) or {}
+    tb = (exp.get("error") or "").rstrip()
+    short = params.get("error")
+    sec("Error")
+    if params.get("_interrupted"):
+        print(f"    {col('Interrupted (Ctrl-C)', Y)} — stopped on purpose, not a crash")
+    elif tb:
+        lines = tb.splitlines()
+        if len(lines) > _FAILURE_TAIL_LINES:
+            print(dim("    …"))
+        for line in lines[-_FAILURE_TAIL_LINES:]:
+            print(f"    {col(line, R)}")
+    elif short:
+        print(f"    {col(str(short), R)}")
+    else:
+        print(dim("    No error was recorded (killed, or marked failed by `stale`)"))
+    out_dir = exp.get("output_dir")
+    if out_dir and not params.get("_interrupted"):
+        log = Path(out_dir) / "stderr.log"
+        if log.exists():
+            print(dim(f"    full output: {log}"))
+    print()
+
+
+def cmd_recap(args):
+    """What you ran lately, per script — for whoever kept no notes."""
+    from ..core.recap import build_recap, render_recap
+    spec = getattr(args, "since", "") or "7d"
+    since = _since_iso(spec)
+    if not since:
+        die(f"Can't read --since {spec!r}: use 7d, 24h or a date like 2026-08-01.")
+    conn = get_db()
+    rec = build_recap(conn, since)
+    fmt = getattr(args, "format", "text")
+    from ..core.utils import parse_age
+    period = f"the last {spec}" if parse_age(spec) else f"runs since {spec}"
+    text = (json_dumps(rec, indent=2, default=str) + "\n" if fmt == "json"
+            else render_recap(rec, markdown=fmt == "markdown", period=period))
+    out = getattr(args, "output", None)
+    if out:
+        if Path(out).exists() and not confirm(f"{out} exists. Overwrite? [y/N] ",
+                                              getattr(args, "yes", False)):
+            return
+        Path(out).write_text(text, encoding="utf-8")
+        print(col(f"Wrote {out}", G), file=sys.stderr)
+    else:
+        print(text, end="")
 
 
 def cmd_timeline(args):
@@ -571,9 +708,13 @@ def cmd_vs_reference(args):
         die(f"The pinned reference is unavailable ({r['stale']}): {r['id'][:8]}. "
             f"Restore it, or pin another with `exptrack reference <id>`.")
 
-    rows = list_experiments(conn, limit=args.n,
-                            script=getattr(args, "script", "") or "",
-                            study=getattr(args, "study", "") or "")
+    ids = getattr(args, "ids", None) or []
+    if ids:
+        rows = [_find_run_or_die(conn, i) for i in ids]
+    else:
+        rows = list_experiments(conn, limit=args.n,
+                                script=getattr(args, "script", "") or "",
+                                study=getattr(args, "study", "") or "")
     base = get_latest_metrics(conn, r["id"])
     keys = sorted(base)
     if not keys:
@@ -609,6 +750,17 @@ def cmd_vs_reference(args):
     print()
 
 
+def _find_run_or_die(conn, prefix):
+    from ..core.queries import AmbiguousPrefixError, find_experiment
+    try:
+        row = find_experiment(conn, prefix, columns="id, name")
+    except AmbiguousPrefixError as e:
+        die(str(e))
+    if not row:
+        die(f"Not found: {prefix}")
+    return row
+
+
 def cmd_top(args):
     """Rank the project's runs by their primary metric.
 
@@ -637,6 +789,8 @@ def cmd_top(args):
                   "`exptrack primary-metric <key>`.")); return
 
     how = f" ({source})" if source else ""
+    if not getattr(args, "per_run", False) and _print_top_configs(conn, rows, args, how):
+        return
     print()
     print(bold(col(f"  Ranked by {key} — {goal}imize{how}", W)))
     print(dim("  " + "-" * 74))
@@ -651,6 +805,43 @@ def cmd_top(args):
         print()
         print(dim(f"  {len(unscored)} run(s) never logged {key} and are not ranked."))
     print()
+
+
+def _print_top_configs(conn, rows, args, how: str) -> bool:
+    """`top` with seeds averaged: one line per configuration, mean ± spread
+    over its seeds. Prints nothing and returns False when no configuration ran
+    more than once, so a set without repeats keeps the per-run list."""
+    from ..core.leaderboard import top_configs
+    res = top_configs(conn, [r["id"] for r in rows], limit=args.limit,
+                      rank_by="best" if getattr(args, "best", False) else "final",
+                      include_running=getattr(args, "include_running", False),
+                      include_failed=not getattr(args, "exclude_failed", False))
+    if not res["has_repeats"]:
+        return False
+    key, goal = res["metric"]["key"], res["metric"]["goal"]
+    print()
+    print(bold(col(f"  Ranked by {key} — {goal}imize{how}, repeats averaged", W)))
+    print(dim("  " + "-" * 74))
+    shown = [repr(sorted(c["params"].items())) for c in res["configs"]]
+    for i, c in enumerate(res["configs"], 1):
+        spread = f"{_fmt_g(c['mean']).strip()} ± {_fmt_g(c['std']).strip()}" if c["n"] > 1 \
+            else _fmt_g(c["mean"]).strip()
+        reps = (f"{c['n']} {'seeds' if c.get('seeded') else 'runs'}" if c["n"] > 1
+                else "1 run")
+        cfg = ", ".join(f"{k}={v}" for k, v in list(c["params"].items())[:3]) or "--"
+        if shown.count(shown[i - 1]) > 1:
+            # Same settings as another line: kept apart because the code or
+            # the data differs, which is the point of keeping them apart.
+            cfg = "(other code/data) " + cfg
+        print(f"  {i:>2}. {spread:<20} {dim(reps):<18} {cfg[:34]:<36}"
+              f"{dim('best ' + c['best_id'][:6])}")
+    if res["n_configs"] > len(res["configs"]):
+        print(dim(f"  … {res['n_configs'] - len(res['configs'])} more configurations (-l N)"))
+    if res["unscored"]:
+        print(dim(f"  {res['unscored']} run(s) never logged {key} and are not ranked."))
+    print(dim("  --per-run lists each run instead."))
+    print()
+    return True
 
 
 def _compare_document(conn, ids, fmt: str, basis: str):
@@ -857,6 +1048,9 @@ def cmd_history(args):
 
     nb = args.notebook
     exp_id = args.id or ""
+    if not nb:
+        _list_history_notebooks(hist_root)
+        return
 
     # Try snapshot files first
     nb_dir = hist_root / nb
@@ -872,6 +1066,23 @@ def cmd_history(args):
         print(dim("  Hint: provide an experiment ID to reconstruct from DB"),
               file=sys.stderr)
         die(f"No history found for notebook '{nb}'")
+
+
+def _list_history_notebooks(hist_root):
+    """`exptrack history` on its own: which notebooks there is history for,
+    rather than an argparse error about a missing argument."""
+    names = sorted(d.name for d in hist_root.iterdir() if d.is_dir()) \
+        if hist_root.is_dir() else []
+    if not names:
+        print(dim("  No notebook history yet. It is recorded for notebooks "
+                  "tracked with %load_ext exptrack."))
+        return
+    print()
+    print(bold("  Notebooks with history"))
+    for n in names:
+        print(f"    {n}")
+    print()
+    print(dim("  exptrack history <notebook> [id]"))
 
 
 def _history_from_snapshots(files, nb, exp_id):
@@ -1111,10 +1322,13 @@ def _cmd_export(args):
     export_all = getattr(args, "export_all", False)
     full = getattr(args, "full", False)
 
+    skip = _export_skip(getattr(args, "skip", None))
+
     if export_all or (fmt in ("csv", "tsv") and not args.id):
         _export_batch(conn, fmt, export_all, getattr(args, "id", None),
                       _artifact_limit(args), full,
-                      summary_only=bool(getattr(args, "summary_only", False)))
+                      summary_only=bool(getattr(args, "summary_only", False)),
+                      skip=skip)
         return
 
     if not args.id:
@@ -1126,7 +1340,7 @@ def _cmd_export(args):
         die(f"Not found: {args.id}")
 
     if fmt in READABLE_FORMATS:
-        print(render_runs([data], fmt, _artifact_limit(args)), end="")
+        print(render_runs([data], fmt, _artifact_limit(args), skip=skip), end="")
     elif fmt in ("csv", "tsv"):
         delimiter = "\t" if fmt == "tsv" else ","
         print(format_export_csv([data], delimiter=delimiter), end="")
@@ -1136,8 +1350,22 @@ def _cmd_export(args):
         print(json_dumps(data, indent=2, default=str))
 
 
+def _export_skip(raw: str | None) -> frozenset[str]:
+    """`--skip a,b` as section ids; a typo stops the export and names the valid
+    ones, rather than silently printing a section the user asked to drop."""
+    from ..core.export_render import EXPORT_SECTIONS, parse_skip
+    if not raw:
+        return frozenset()
+    unknown = [p.strip() for p in raw.split(",")
+               if p.strip() and p.strip().lower() not in EXPORT_SECTIONS]
+    if unknown:
+        die(f"Unknown section(s) for --skip: {', '.join(unknown)}. "
+            f"Valid: {', '.join(EXPORT_SECTIONS)}")
+    return parse_skip(raw)
+
+
 def _export_batch(conn, fmt, export_all, exp_id_prefix, artifact_limit=None,
-                  full=False, summary_only=False):
+                  full=False, summary_only=False, skip=None):
     """Export one or all experiments in CSV/TSV/JSON/markdown/params batch format."""
     from ..core.export_render import READABLE_FORMATS, render_runs
     from ..core.queries import (
@@ -1170,7 +1398,8 @@ def _export_batch(conn, fmt, export_all, exp_id_prefix, artifact_limit=None,
     elif fmt in READABLE_FORMATS:
         from ..core.export_render import build_runs_summary
         summary = build_runs_summary(conn, batch) if len(batch) > 1 else None
-        print(render_runs(batch, fmt, limit, summary=summary, summary_only=summary_only), end="")
+        print(render_runs(batch, fmt, limit, summary=summary, summary_only=summary_only,
+                          skip=skip), end="")
     elif fmt in PARAMS_EXPORT_FORMATS:
         style = PARAMS_EXPORT_FORMATS[fmt]
         if style == "json":

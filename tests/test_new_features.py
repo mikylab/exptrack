@@ -353,3 +353,24 @@ def test_diff_not_found():
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+def test_ls_shows_a_long_name_whole():
+    """ls sizes NAME to the names: a fixed 30 columns cut a generated name
+    before the settings that tell sweep runs apart."""
+    with project_tempdir() as tmp:
+        _setup_project(tmp)
+        from exptrack.cli.inspect_cmds import _fit_name, cmd_ls
+
+        exp = _make_experiment(); exp.finish()
+        long = "12.11.26_train_modelresnet_lr0.03_23fd"
+        from exptrack.core.db import get_db
+        conn = get_db()
+        conn.execute("UPDATE experiments SET name=? WHERE id=?", (long, exp.id))
+        conn.commit()
+        args = SimpleNamespace(n=20, tag=None, status=None, study=None, json_output=False)
+        stdout, _ = _capture(cmd_ls, args)
+        assert long in stdout
+        # Past the cap, the head and the tail (the id) survive.
+        fitted = _fit_name("a" * 40 + "_tail_23fd", 30)
+        assert len(fitted) == 30 and fitted.endswith("tail_23fd")

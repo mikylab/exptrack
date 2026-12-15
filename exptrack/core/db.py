@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from .. import config as cfg
-from .utils import debug_log, safe_call
+from .utils import debug_log, now_iso, safe_call
 
 _local = threading.local()
 
@@ -925,8 +925,7 @@ def _migrate_metrics(conn) -> bool:
                 "SELECT exp_id, key, value FROM params WHERE key LIKE '_result:%'"
             ).fetchall()
             if result_params:
-                from datetime import datetime, timezone
-                ts = datetime.now(timezone.utc).isoformat()
+                ts = now_iso()
                 migrated, to_delete = [], []
                 for r in result_params:
                     try:
@@ -995,9 +994,12 @@ def _migrate_experiments(conn) -> bool:
             # Backfill the existing backlog: flag rows whose name still matches
             # the generated-name fingerprint so old un-renamed runs surface too.
             try:
-                from .naming import looks_auto_named
+                # The old fingerprint only: a database this old cannot hold a
+                # current-shape name, and the looser current one would mark a
+                # chosen name like `exp_cafe` as generated for good.
+                from .naming import looks_legacy_auto_named
                 rows = conn.execute("SELECT id, name FROM experiments").fetchall()
-                auto_ids = [(r[0],) for r in rows if looks_auto_named(r[1] or "")]
+                auto_ids = [(r[0],) for r in rows if looks_legacy_auto_named(r[1] or "")]
                 if auto_ids:
                     conn.executemany(
                         "UPDATE experiments SET name_is_auto=1 WHERE id=?", auto_ids
@@ -1099,7 +1101,6 @@ def resolve_git_diff(conn: sqlite3.Connection, raw_diff: str | None) -> str:
 def store_git_diff(conn: sqlite3.Connection, diff_text: str) -> str:
     """Store diff text in git_diffs table (deduped) and return a reference marker."""
     import hashlib
-    from datetime import datetime, timezone
     diff_hash = hashlib.sha256(diff_text.encode()).hexdigest()[:32]
     # Extract file list for summary
     files = []
@@ -1112,7 +1113,7 @@ def store_git_diff(conn: sqlite3.Connection, diff_text: str) -> str:
         "INSERT OR IGNORE INTO git_diffs (diff_hash, diff_text, file_list, created_at) "
         "VALUES (?, ?, ?, ?)",
         (diff_hash, diff_text, json.dumps(files) if files else None,
-         datetime.now(timezone.utc).isoformat()),
+         now_iso()),
     )
     return f"{REF_PREFIX}{diff_hash}]"
 
@@ -1123,7 +1124,6 @@ def store_code_snapshot(conn: sqlite3.Connection, content: str,
     hash. Content-addressed: identical content across runs is stored once.
     Returns "" for empty content."""
     import hashlib
-    from datetime import datetime, timezone
     if not content:
         return ""
     h = hashlib.sha256(content.encode("utf-8", "replace")).hexdigest()[:16]
@@ -1131,7 +1131,7 @@ def store_code_snapshot(conn: sqlite3.Connection, content: str,
         "INSERT OR IGNORE INTO code_snapshots "
         "(hash, content, kind, path, size_bytes, created_at) VALUES (?,?,?,?,?,?)",
         (h, content, kind, path or None, len(content.encode("utf-8", "replace")),
-         datetime.now(timezone.utc).isoformat()),
+         now_iso()),
     )
     return h
 
@@ -1158,7 +1158,7 @@ def register_artifact(conn: sqlite3.Connection, exp_id: str, path,
     could not check.
     """
     resolved = str(Path(str(path)).resolve())
-    ts = datetime.now(timezone.utc).isoformat()
+    ts = now_iso()
 
     size_bytes = None
     if content_hash is None:
@@ -1214,8 +1214,9 @@ def _warn_if_overwrote_other_run(conn, exp_id: str, resolved: str,
     if row:
         print(f"[exptrack] warning: {Path(resolved).name} overwrote the copy run "
               f"{row['exp_id'][:8]} ({row['name']}) logged at the same path — "
-              f"that run now points at this run's file. Save per-run outputs "
-              f"under exp.output_path(name) to keep one each.", file=sys.stderr)
+              f"that run now points at this run's file. To keep one per run, "
+              f"save to exptrack.output_path({Path(resolved).name!r}).",
+              file=sys.stderr)
 
 
 # ── Deletion helpers ──────────────────────────────────────────────────────────
@@ -1779,8 +1780,12 @@ def artifact_claims_by_others(conn: sqlite3.Connection,
                               exp_id: str) -> dict[str, list[dict]]:
     """Normalized artifact path -> the other runs that point at it.
 
-    The same question ``artifact_paths_claimed_by_others`` answers, plus *whose*
-    claim it is. A delete that keeps a file has to be able to say which run it
+    Artifacts are tracked by reference, never copied, so two runs writing the
+    same path each hold a row for one file; this is the file-level half of the
+    "no other run may claim it" rule ``output_dirs_owned_by`` applies to
+    directories. Comparison is lexical (``_norm_path``) like the directory
+    rules, and trashed runs count (Restore has to stay lossless). It also says
+    *whose* claim it is. A delete that keeps a file has to be able to say which run it
     kept it for, and one that removes it anyway has to be able to name the runs
     whose recorded output it is about to invalidate — "some other run" is not a
     thing a user can act on.
@@ -1849,38 +1854,6 @@ def file_modified_after_run(path: str | Path, end_ts: float | None) -> float | N
     except OSError:
         return None
     return mtime if mtime > end_ts + _STALE_CONTENT_SLACK_S else None
-
-
-def artifact_paths_claimed_by_others(conn: sqlite3.Connection,
-                                    exp_id: str) -> set[str]:
-    """Normalized artifact paths that some run other than *exp_id* points at.
-
-    Artifacts are tracked by reference, never copied, so two runs writing to the
-    same path — a `logs/<date>/` folder, a fixed `results.json`, a rerun after
-    clearing the directory out — each hold a row for the same file. The delete's
-    per-file loop had no claim rule, so removing the first run trashed the file
-    the second one had just written; the survivor's outputs were gone and its
-    artifact row pointed at nothing.
-
-    "No other run may claim it" is the same rule ``output_dirs_owned_by`` and
-    ``linked_dirs_owned_by`` already apply to directories — this is the file-level
-    half, which was missing. Trashed runs count, exactly as in
-    ``claimed_output_paths``: Restore has to stay lossless.
-
-    Comparison is lexical (``_norm_path``), consistent with the directory rules,
-    so the two can never disagree about the same path.
-    """
-    claimed: set[str] = set()
-    try:
-        rows = conn.execute(
-            "SELECT path FROM artifacts WHERE exp_id != ?", (exp_id,)
-        ).fetchall()
-    except sqlite3.Error:
-        return claimed
-    for r in rows:
-        if r["path"]:
-            claimed.add(_norm_path(r["path"]))
-    return claimed
 
 
 def linked_dirs_owned_by(conn: sqlite3.Connection, exp_id: str) -> list[Path]:
@@ -2090,10 +2063,9 @@ def _delete_notebook_history(exp_id: str) -> dict:
 
 def trash_experiment(conn: sqlite3.Connection, exp_id: str) -> bool:
     """Soft-delete: mark deleted_at = now(). No file ops, fully reversible."""
-    from datetime import datetime, timezone
     cur = conn.execute(
         "UPDATE experiments SET deleted_at=? WHERE id=? AND deleted_at IS NULL",
-        (datetime.now(timezone.utc).isoformat(), exp_id),
+        (now_iso(), exp_id),
     )
     return cur.rowcount > 0
 
@@ -2140,7 +2112,7 @@ def get_delete_preview(conn: sqlite3.Connection, exp_id: str,
     artifact_files_exist = 0
     artifacts_shared = 0
     # Same claim rule the delete applies, so the dialog never counts or sizes a
-    # file the delete leaves in place (see artifact_paths_claimed_by_others).
+    # file the delete leaves in place (see artifact_claims_by_others).
     # Both halves matter: a preview that overstates the loss makes an ordinary
     # rerun look destructive, and one that understates it is worse.
     claims = artifact_claims_by_others(conn, exp_id)
@@ -2418,22 +2390,23 @@ def rename_output_folder(conn: sqlite3.Connection, exp_id: str,
 def finish_experiment(exp_id: str) -> bool:
     """Manually mark any experiment as done by ID (prefix match).
 
-    Useful from scripts that manage experiments externally.
-    Returns True if the experiment was updated, False if not found or already done.
+    Useful from scripts that manage experiments externally. A thin wrapper
+    over ``queries.finish_experiment`` — the escaped, ambiguity-checked
+    resolver and the resume-aware ``accumulated_duration`` — so the public API
+    records the same duration the CLI and dashboard do.
+    Returns True if the experiment was updated, False if not found, ambiguous
+    or already done.
     """
-    from datetime import datetime, timezone
+    from .queries import AmbiguousPrefixError
+    from .queries import finish_experiment as _finish
     conn = get_db()
-    exp = conn.execute(
-        "SELECT id, status, created_at FROM experiments WHERE id LIKE ?",
-        (exp_id + "%",)
-    ).fetchone()
-    if not exp or exp["status"] == "done":
+    try:
+        result = _finish(conn, exp_id)
+    except AmbiguousPrefixError as e:
+        from .utils import debug_log
+        debug_log(f"finish_experiment: {e}")
         return False
-    now = datetime.now(timezone.utc).isoformat()
-    duration = (datetime.fromisoformat(now) -
-                datetime.fromisoformat(exp["created_at"])).total_seconds()
-    conn.execute("""
-        UPDATE experiments SET status='done', updated_at=?, duration_s=? WHERE id=?
-    """, (now, duration, exp["id"]))
+    if result.get("error") or result.get("prev_status") is None:
+        return False
     conn.commit()
     return True

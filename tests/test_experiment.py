@@ -459,3 +459,93 @@ def test_context_manager_fail_on_exception(tmp_project):
         "SELECT status FROM experiments WHERE id=?", (eid,)
     ).fetchone()
     assert row["status"] == "failed"
+
+
+# ---------------------------------------------------------------------------
+# Naming from the previous run
+# ---------------------------------------------------------------------------
+
+def test_second_run_named_by_what_changed(tmp_project):
+    """A run is named by the setting that changed since the script's last run."""
+    from exptrack.core import Experiment
+
+    first = Experiment(script="train.py", params={"lr": 0.1, "lam": 0.1})
+    first.refresh_auto_name(quiet=True)
+    first.finish()
+    second = Experiment(script="train.py", params={"lr": 0.1, "lam": 0.5})
+    second.refresh_auto_name(quiet=True)
+    assert "lam0.5" in second.name
+    assert "lr" not in second.name
+    second.finish()
+
+
+def test_identical_rerun_gets_distinct_name_and_folder(tmp_project, monkeypatch):
+    """Same settings, same day, same 4-char id prefix: the id grows instead
+    of two runs sharing a name and an output folder."""
+    import uuid
+
+    from exptrack import config as cfg
+    from exptrack.core import Experiment
+
+    ids = iter(["a3f2aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "a3f2bbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(next(ids)))
+    runs = []
+    for _ in range(2):
+        exp = Experiment(script="train.py", params={"lr": 0.1})
+        exp.refresh_auto_name(quiet=True)
+        out = cfg.project_root() / cfg.load().get("outputs_dir", "outputs") / exp.name
+        out.mkdir(parents=True, exist_ok=True)
+        exp.finish()
+        runs.append(exp)
+    assert runs[0].name != runs[1].name
+    assert runs[1].name.endswith("_a3f2b")
+
+
+def test_user_named_run_not_renamed(tmp_project):
+    from exptrack.core import Experiment
+
+    exp = Experiment(script="train.py", name="mine", params={"lr": 0.1})
+    exp.refresh_auto_name(quiet=True)
+    assert exp.name == "mine"
+    exp.finish()
+
+
+def _blind_name_check(monkeypatch):
+    """Simulate runs launched together: the early is-this-name-free check sees
+    nothing, because the other run has not saved its row yet."""
+    import uuid
+
+    from exptrack.core.experiment import Experiment
+    real = Experiment._name_context
+
+    def blind(self):
+        prev, _, varying = real(self)
+        return prev, (lambda name: False), varying
+    monkeypatch.setattr(Experiment, "_name_context", blind)
+    ids = iter(["a3f2aaaaaaaaaaaaaaaaaaaaaaaaaaaa", "a3f2bbbbbbbbbbbbbbbbbbbbbbbbbbbb"])
+    monkeypatch.setattr(uuid, "uuid4", lambda: uuid.UUID(next(ids)))
+
+
+def test_simultaneous_runs_never_save_the_same_name(tmp_project, monkeypatch):
+    from exptrack.core import Experiment
+    _blind_name_check(monkeypatch)
+    a = Experiment(script="train.py")
+    b = Experiment(script="train.py")
+    assert a.name != b.name
+    assert a._output_dir != b._output_dir
+    a.finish()
+    b.finish()
+
+
+def test_simultaneous_renames_never_land_on_the_same_name(tmp_project, monkeypatch):
+    from exptrack.core import Experiment
+    _blind_name_check(monkeypatch)
+    a = Experiment(script="train.py")
+    b = Experiment(script="train.py")
+    a.log_params({"lr": 0.1})
+    b.log_params({"lr": 0.1})
+    a.refresh_auto_name(quiet=True)
+    b.refresh_auto_name(quiet=True)
+    assert a.name != b.name
+    a.finish()
+    b.finish()

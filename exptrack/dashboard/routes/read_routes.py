@@ -332,16 +332,20 @@ def api_export(conn, exp_id: str, qs: dict) -> dict:
     # `patch=0` is Copy: the patch goes out through Export .patch instead of
     # riding along in the pasted document.
     patch = str(qs.get("patch", "1")).lower() not in ("0", "false", "no")
+    # `skip`: sections the reader leaves out of the readable forms (Settings →
+    # Display). `data` below stays whole, so a JSON download never loses any.
+    from ...core.export_render import omit_sections, parse_skip
+    skip = parse_skip(qs.get("skip"))
     if fmt == "markdown":
         # `html` rides along so Copy can put real tables on the clipboard for
         # OneNote/Word while a markdown editor still receives the text.
         from ...core.export_render import export_bundle
-        return {**export_bundle(format_export_markdown(data, patch=patch)), "data": data}
+        return {**export_bundle(format_export_markdown(omit_sections(data, skip), patch=patch)), "data": data}
     if fmt in ("text", "html"):
         # Rendered here, not in the browser, so `exptrack export --format
         # text|html` and the dashboard print the same thing.
         from ...core.export_render import render_runs
-        return {"content": render_runs([data], fmt, patch=patch), "format": fmt, "data": data}
+        return {"content": render_runs([data], fmt, patch=patch, skip=skip), "format": fmt, "data": data}
     if fmt in PARAMS_EXPORT_FORMATS:
         text = format_export_params(data, style=PARAMS_EXPORT_FORMATS[fmt])
         out = {"params_text": text, "data": data}
@@ -369,6 +373,16 @@ def api_get_metric_settings() -> dict:
         "metric_keep_every": conf.get("metric_keep_every", 1),
         "metric_max_points": conf.get("metric_max_points", 500),
     }
+
+
+def api_get_naming(conn) -> dict:
+    """Settings → Run names: the effective naming settings and every script."""
+    from ...core.naming import _ncfg
+    from ...core.queries import naming_scripts
+    n = _ncfg()
+    return {"naming": {k: n.get(k) for k in ("pattern", "date_style", "max_len",
+                                              "generic_dirs")},
+            "scripts": naming_scripts(conn)}
 
 
 def api_get_capture_settings() -> dict:
@@ -829,7 +843,7 @@ def api_session_nodes(conn, session_id: str) -> dict:
 
 def api_session_trash(conn, session_id: str) -> dict:
     """Return the session's trashed nodes (for the Trash panel)."""
-    from ...sessions.manager import list_trashed_nodes
+    from ...sessions.lifecycle import list_trashed_nodes
     sess = conn.execute(
         "SELECT id FROM sessions WHERE id=?", (session_id,),
     ).fetchone()
@@ -841,7 +855,7 @@ def api_session_trash(conn, session_id: str) -> dict:
 def api_session_finalize_preview(conn, session_id: str) -> dict:
     """Preview what `finalize` would graduate: the session's nodes annotated
     with promoted/un-promoted status for the Finalize checklist UI."""
-    from ...sessions.manager import finalize_session_preview
+    from ...sessions.lifecycle import finalize_session_preview
     res = finalize_session_preview(session_id)
     if not res.get("ok"):
         return {"error": res.get("error", "not found")}

@@ -1,6 +1,4 @@
-"""Tests for exptrack/core/dataset.py — dataset detection + manifest capture.
-
-(Imported here via the ``exptrack.capture.dataset`` back-compat shim.)"""
+"""Tests for exptrack/core/dataset.py — dataset detection + manifest capture."""
 from __future__ import annotations
 
 # ---------------------------------------------------------------------------
@@ -8,7 +6,7 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 
 def test_looks_like_dataset_existing_data_file(tmp_path):
-    from exptrack.capture.dataset import _looks_like_dataset
+    from exptrack.core.dataset import _looks_like_dataset
 
     csv = tmp_path / "train.csv"
     csv.write_text("a,b\n1,2\n")
@@ -20,13 +18,13 @@ def test_looks_like_dataset_existing_data_file(tmp_path):
 
 
 def test_looks_like_dataset_nonexistent_path(tmp_path):
-    from exptrack.capture.dataset import _looks_like_dataset
+    from exptrack.core.dataset import _looks_like_dataset
 
     assert _looks_like_dataset("data", str(tmp_path / "nope.csv")) is False
 
 
 def test_looks_like_dataset_non_data_scalar():
-    from exptrack.capture.dataset import _looks_like_dataset
+    from exptrack.core.dataset import _looks_like_dataset
 
     # Non-string scalar values are never datasets.
     assert _looks_like_dataset("lr", 0.01) is False
@@ -34,7 +32,7 @@ def test_looks_like_dataset_non_data_scalar():
 
 
 def test_looks_like_dataset_key_regex_on_existing_dir(tmp_path):
-    from exptrack.capture.dataset import _looks_like_dataset
+    from exptrack.core.dataset import _looks_like_dataset
 
     d = tmp_path / "imgs"
     d.mkdir()
@@ -49,7 +47,7 @@ def test_looks_like_dataset_key_regex_on_existing_dir(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_build_manifest_selects_only_data_entries(tmp_path):
-    from exptrack.capture.dataset import build_manifest
+    from exptrack.core.dataset import build_manifest
 
     csv = tmp_path / "train.csv"
     csv.write_text("a,b\n1,2\n3,4\n")
@@ -80,7 +78,7 @@ def test_build_manifest_selects_only_data_entries(tmp_path):
 
 
 def test_build_manifest_excludes_underscore_keys(tmp_path):
-    from exptrack.capture.dataset import build_manifest
+    from exptrack.core.dataset import build_manifest
 
     csv = tmp_path / "d.csv"
     csv.write_text("x\n1\n")
@@ -92,7 +90,7 @@ def test_build_manifest_excludes_underscore_keys(tmp_path):
 # ---------------------------------------------------------------------------
 
 def test_dir_fingerprint_stable_and_changes(tmp_path):
-    from exptrack.capture.dataset import _dir_manifest
+    from exptrack.core.dataset import _dir_manifest
 
     d = tmp_path / "ds"
     d.mkdir()
@@ -129,7 +127,7 @@ class _StubExp:
 
 
 def test_capture_dataset_manifest_logs_manifest(tmp_path):
-    from exptrack.capture.dataset import build_manifest, capture_dataset_manifest
+    from exptrack.core.dataset import build_manifest, capture_dataset_manifest
 
     csv = tmp_path / "train.csv"
     csv.write_text("a,b\n1,2\n")
@@ -144,7 +142,7 @@ def test_capture_dataset_manifest_logs_manifest(tmp_path):
 
 
 def test_capture_dataset_manifest_no_data_logs_nothing(tmp_path):
-    from exptrack.capture.dataset import capture_dataset_manifest
+    from exptrack.core.dataset import capture_dataset_manifest
 
     exp = _StubExp({"lr": 0.01, "epochs": 5})
     returned = capture_dataset_manifest(exp)

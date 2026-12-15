@@ -185,13 +185,13 @@ function renderSessionsList() {
     const promotedStr = promoted ? ` · ${promoted} exp` : '';
     return `<div class="${cls}" onclick="selectSession('${s.id}')">
       <div class="session-card-header">
-        <div class="name">${escapeHtml(s.name || '(unnamed)')}</div>
+        <div class="name">${esc(s.name || '(unnamed)')}</div>
         <span class="pill pill-${status}">${status}</span>
         <button class="session-delete-btn" title="Delete session"
           onclick="event.stopPropagation();deleteSession('${s.id}','${escJsAttr(s.name||'')}')">&times;</button>
       </div>
       <div class="session-card-sub">
-        <span class="sc-notebook" title="${escapeHtml(s.notebook || '')}">${escapeHtml(s.notebook || '(no notebook)')}</span>
+        <span class="sc-notebook" title="${esc(s.notebook || '')}">${esc(s.notebook || '(no notebook)')}</span>
         <span class="sc-meta-tail">${cps} checkpoint${cps===1?'':'s'}${promotedStr}${rel ? ' · ' + rel : ''}</span>
       </div>
     </div>`;
@@ -214,7 +214,7 @@ async function deleteSession(id, name) {
     }
     loadSessionsList();
   } else {
-    alert('Could not delete session: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not delete session: ' + ((r && r.error) || 'unknown error'));
   }
 }
 
@@ -226,21 +226,21 @@ async function deleteSession(id, name) {
 async function openFinalizeSession(id, name) {
   const data = await api('/api/session/' + id + '/finalize-preview');
   if (!data || data.error) {
-    alert('Could not load session: ' + ((data && data.error) || 'unknown error'));
+    toast('Could not load session: ' + ((data && data.error) || 'unknown error'));
     return;
   }
   const study = data.study || name || '';
   const rows = (data.nodes || []).map(n => {
-    const label = escapeHtml(n.label || '(unlabeled)');
+    const label = esc(n.label || '(unlabeled)');
     const lin = (n.lineage || []).join(' › ');
-    const meta = `${escapeHtml(n.node_type)}${n.cell_count ? ' · ' + n.cell_count + ' cell' + (n.cell_count===1?'':'s') : ''}` +
-                 (lin ? ' · <span class="fz-lineage">' + escapeHtml(lin) + '</span>' : '');
+    const meta = `${esc(n.node_type)}${n.cell_count ? ' · ' + n.cell_count + ' cell' + (n.cell_count===1?'':'s') : ''}` +
+                 (lin ? ' · <span class="fz-lineage">' + esc(lin) + '</span>' : '');
     if (n.linked_exp) {
       return `<label class="fz-row fz-linked">
         <input type="checkbox" disabled checked>
         <span class="fz-main"><span class="fz-label">${label}</span>
           <span class="fz-meta">${meta}</span></span>
-        <span class="fz-badge fz-badge-done">→ exp ${escapeHtml(n.linked_exp.slice(0,8))}</span>
+        <span class="fz-badge fz-badge-done">→ exp ${esc(n.linked_exp.slice(0,8))}</span>
       </label>`;
     }
     const disabled = n.cell_count ? '' : 'disabled';
@@ -262,7 +262,7 @@ async function openFinalizeSession(id, name) {
   overlay.innerHTML =
     '<div class="dc-dialog fz-dialog">' +
       '<div class="dc-header">' +
-        '<h3>Finalize session: ' + escapeHtml(name || '') + '</h3>' +
+        '<h3>Finalize session: ' + esc(name || '') + '</h3>' +
         '<button class="dc-close" onclick="_closeDeleteModal()">&times;</button>' +
       '</div>' +
       '<div class="dc-body">' +
@@ -273,7 +273,7 @@ async function openFinalizeSession(id, name) {
           'complete and re-runnable on its own. Every run is grouped under a ' +
           'study so it stays together after the session is gone.</p>' +
         '<div class="fz-study-row"><label>Study name ' +
-          '<input type="text" id="fz-study" value="' + escapeHtml(study) + '"></label></div>' +
+          '<input type="text" id="fz-study" value="' + esc(study) + '"></label></div>' +
         '<div class="fz-nodes">' + (rows || '<div class="fz-empty">No nodes to graduate.</div>') + '</div>' +
       '</div>' +
       '<div class="dc-footer">' +
@@ -316,9 +316,9 @@ async function confirmFinalizeSession(id) {
       renderSessionTree(id);
     }
     loadSessionsList();
-    if (typeof loadExperiments === 'function') loadExperiments();
+    loadExperiments();
   } else {
-    alert('Could not finalize: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not finalize: ' + ((r && r.error) || 'unknown error'));
   }
 }
 
@@ -358,7 +358,7 @@ async function renderSessionTree(sid) {
   const data = await _fetchTree(sid);
   if (!data || data.error) {
     view.innerHTML = '<div style="color:var(--muted);padding:12px">' +
-      escapeHtml((data && data.error) || 'Could not load session') + '</div>';
+      esc((data && data.error) || 'Could not load session') + '</div>';
     return;
   }
   const s = data.session || {};
@@ -370,7 +370,7 @@ async function renderSessionTree(sid) {
   if (oc.branches) ocCountBits.push(`${oc.branches} branch${oc.branches===1?'':'es'}`);
   if (oc.abandoned) ocCountBits.push(`${oc.abandoned} abandoned`);
   const ocExpChips = ocExps.length
-    ? ocExps.map(e => `<a href="#" class="outcome-chip status-${escapeHtml(e.status || '')}" title="${escapeHtml(e.status || '')}" onclick="showDetail('${e.id}');return false">${escapeHtml(truncate(e.name || e.id, 36))}</a>`).join('')
+    ? ocExps.map(e => `<a href="#" class="outcome-chip status-${esc(e.status || '')}" title="${esc(e.status || '')}" onclick="showDetail('${e.id}');return false">${esc(truncate(e.name || e.id, 36))}</a>`).join('')
     : '';
   const outcomeHtml = (ocExps.length || ocCountBits.length)
     ? `<div class="session-outcomes">
@@ -398,12 +398,12 @@ async function renderSessionTree(sid) {
     : '<span class="session-ended-tag" title="This session has been ended">session ended</span>';
   const headerHtml = `
     <div class="session-view-header" style="margin-bottom:12px">
-      <h2 style="margin:0 0 4px 0">${escapeHtml(s.name || '')}${trashTag}</h2>
+      <h2 style="margin:0 0 4px 0">${esc(s.name || '')}${trashTag}</h2>
       <div style="color:var(--muted);font-size:12px">
-        ${escapeHtml(s.notebook || '(no notebook)')}
-        ${s.git_branch ? '· branch ' + escapeHtml(s.git_branch) : ''}
-        ${s.git_commit ? '· ' + escapeHtml(s.git_commit) : ''}
-        ${s.status ? '· ' + escapeHtml(s.status) : ''}
+        ${esc(s.notebook || '(no notebook)')}
+        ${s.git_branch ? '· branch ' + esc(s.git_branch) : ''}
+        ${s.git_commit ? '· ' + esc(s.git_commit) : ''}
+        ${s.status ? '· ' + esc(s.status) : ''}
       </div>
       ${outcomeHtml}
       <div class="session-view-actions">
@@ -426,10 +426,10 @@ async function renderSessionTree(sid) {
     '<div id="session-detail"></div>';
   document.body.classList.toggle('session-compare-mode', _compareMode);
   // Refresh the count chip in the background — doesn't block tree render.
-  _refreshTrashCount();
+  _refreshSessionTrashCount();
 }
 
-async function _refreshTrashCount() {
+async function _refreshSessionTrashCount() {
   if (!_activeSessionId) return;
   const data = await api('/api/session/' + _activeSessionId + '/trash');
   const n = (data && data.nodes && data.nodes.length) || 0;
@@ -441,7 +441,7 @@ async function _refreshTrashCount() {
 // experiments) — see js/trash.py. The session header's 🗑 Trash button opens
 // it via openTrashView(); restore / delete-forever / empty happen there. The
 // per-session #session-trash-count chip is still kept current by
-// _refreshTrashCount() above (reads /api/session/<sid>/trash).
+// _refreshSessionTrashCount() above (reads /api/session/<sid>/trash).
 
 // ── Branch graph (git-graph lane rail) ──────────────────────────────────────
 
@@ -574,7 +574,7 @@ function renderTreeRows(root) {
   }
   const body = layout.rows.map(r => {
     const isRoot = (r.node.node_type || 'root') === 'root';
-    return `<div class="tree-row ${r.node.node_type||'root'}${isRoot?' root':''}" data-node-id="${escapeHtml(r.node.id)}">
+    return `<div class="tree-row ${r.node.node_type||'root'}${isRoot?' root':''}" data-node-id="${esc(r.node.id)}">
       ${_railHtml(r, layout, edges)}
       ${_renderNodeContent(r, isRoot, latestId)}
     </div>`;
@@ -613,7 +613,7 @@ function _renderNodeContent(row, isRoot, latestId) {
   const diffSummary = repoChanged ? summarizeDiff(node.git_diff) : '';
   const cellCount = _cellCount(node.cell_source);
   const expBadge = node.exp_id
-    ? `<a class="node-exp-badge" href="#" onclick="event.stopPropagation();showDetail('${node.exp_id}');return false">→ exp ${escapeHtml(node.exp_id.slice(0,8))}</a>`
+    ? `<a class="node-exp-badge" href="#" onclick="event.stopPropagation();showDetail('${node.exp_id}');return false">→ exp ${esc(node.exp_id.slice(0,8))}</a>`
     : '';
   const abandonedPill = t === 'abandoned'
     ? '<span class="pill pill-abandoned">abandoned</span>' : '';
@@ -621,10 +621,10 @@ function _renderNodeContent(row, isRoot, latestId) {
     ? `<span class="tree-diverge-badge" title="${node.children.length} branches diverge from here">⑂ ${node.children.length}</span>` : '';
   const latestTag = node.id === latestId
     ? '<span class="node-latest-tag" title="Most recent activity — where you left off">← latest</span>' : '';
-  const note = node.note ? `<div class="node-note-mini">${escapeHtml(truncate(node.note, 120))}</div>` : '';
+  const note = node.note ? `<div class="node-note-mini">${esc(truncate(node.note, 120))}</div>` : '';
   const _latest = _getLatestOutput(node);
   const resultMini = _latest
-    ? `<div class="node-result-mini" title="${escapeHtml(_latest)}">⤷ ${escapeHtml(truncate(_latest.replace(/\s+/g, ' '), 100))}</div>`
+    ? `<div class="node-result-mini" title="${esc(_latest)}">⤷ ${esc(truncate(_latest.replace(/\s+/g, ' '), 100))}</div>`
     : '';
   const labelText = isRoot ? ('session start: ' + (node.label || '')) : (node.label || '(unlabeled)');
   const imgCount = _validImages(node).length;
@@ -669,20 +669,20 @@ function _renderNodeContent(row, isRoot, latestId) {
   const mKeys = Object.keys(node.metrics || {}).sort();
   const metricsMini = mKeys.length
     ? '<div class="node-metrics-mini">' + mKeys.slice(0, 4).map(k =>
-        '<span class="nmm-k">' + escapeHtml(k) + '</span> '
-        + escapeHtml(fmtMetricVal(node.metrics[k]))).join('<span class="nm-sep">·</span>')
+        '<span class="nmm-k">' + esc(k) + '</span> '
+        + esc(fmtMetricVal(node.metrics[k]))).join('<span class="nm-sep">·</span>')
       + (mKeys.length > 4 ? ' <span class="nmm-more">+' + (mKeys.length - 4) + '</span>' : '')
       + '</div>'
     : '';
   const definingHtml = defining
-    ? `<div class="node-defining" title="defining change vs parent">✎ ${escapeHtml(defining)}</div>` : '';
+    ? `<div class="node-defining" title="defining change vs parent">✎ ${esc(defining)}</div>` : '';
   const codePeek = _nodeCodePeek(node);
   const codeToggle = codePeek
-    ? `<button class="node-code-toggle" id="ncodebtn-${escapeHtml(node.id)}"
+    ? `<button class="node-code-toggle" id="ncodebtn-${esc(node.id)}"
          title="Show the code this node ran"
          onclick="event.stopPropagation();toggleNodeCode('${node.id}')">⟨⟩</button>` : '';
   const codeBlock = codePeek
-    ? `<div class="node-code" id="ncode-${escapeHtml(node.id)}" style="display:none"
+    ? `<div class="node-code" id="ncode-${esc(node.id)}" style="display:none"
          onclick="event.stopPropagation()">${codePeek}</div>` : '';
   // Collapse caret for any node with children; collapsed rows show the count.
   const caret = row.hasChildren
@@ -691,11 +691,11 @@ function _renderNodeContent(row, isRoot, latestId) {
     : '';
   const hiddenHint = row.collapsed
     ? `<span class="node-hidden-hint">${row.hiddenCount} hidden</span>` : '';
-  return `<div class="node-row${selectedCls}" data-node-id="${escapeHtml(node.id)}" onclick="selectNode('${node.id}')">
+  return `<div class="node-row${selectedCls}" data-node-id="${esc(node.id)}" onclick="selectNode('${node.id}')">
       <div class="node-row-main">
         ${caret}
         ${pickBadge}
-        <span class="node-label">${escapeHtml(labelText)}</span>
+        <span class="node-label">${esc(labelText)}</span>
         ${divergeBadge}
         ${latestTag}
         ${abandonedPill}
@@ -723,11 +723,6 @@ function summarizeDiff(diff) {
   }
   if (!plus && !minus) return '';
   return `+${plus} −${minus}`;
-}
-
-function truncate(s, n) {
-  if (!s) return '';
-  return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
 // ── Inline code tracing on tree nodes ───────────────────────────────────────
@@ -768,7 +763,7 @@ function _nodeCodePeek(node) {
   if (!cells.length) return '';
   const lines = cells.join('\n').split('\n');
   return '<pre class="node-code-pre">' +
-    lines.map(l => (typeof _highlightPy === 'function' ? _highlightPy(l) : escapeHtml(l))).join('\n') +
+    lines.map(l => _highlightPy(l)).join('\n') +
     '</pre>';
 }
 
@@ -858,7 +853,7 @@ function pinCompareNode(nodeId) {
 // from this stashed attribute rather than textContent).
 function _copyBtn(raw, extraClass) {
   return `<button class="sess-copy-btn${extraClass ? ' ' + extraClass : ''}"
-    title="Copy to clipboard" data-raw="${escapeHtml(raw)}"
+    title="Copy to clipboard" data-raw="${esc(raw)}"
     onclick="copySessionText(this, event)">⧉ Copy</button>`;
 }
 
@@ -909,13 +904,13 @@ async function materializeExperiment(nodeId) {
   const r = await postApi('/api/session/' + _activeSessionId + '/materialize-experiment',
                           {node_id: nodeId});
   if (!r || r.error) {
-    alert((r && r.error) || 'Could not create experiment');
+    toast((r && r.error) || 'Could not create experiment');
     return;
   }
   delete _treeCache[_activeSessionId];
   // Pull the freshly-created run into the sidebar/table immediately so it's
   // clickable without waiting for the next auto-refresh.
-  if (typeof loadExperiments === 'function') await loadExperiments();
+  await loadExperiments();
   await renderSessionTree(_activeSessionId);
   selectNode(nodeId);
 }
@@ -979,7 +974,7 @@ function _nodeMetricsTable(nodes) {
   let h = '<div class="cmp-metrics"><span class="section-title">Metrics per branch</span>'
     + '<table class="metrics-table"><tr><th>Metric</th>';
   for (const n of nodes) {
-    h += '<th>' + escapeHtml(n.label || '(unlabeled)') + '</th>';
+    h += '<th>' + esc(n.label || '(unlabeled)') + '</th>';
   }
   h += '</tr>';
   for (const k of keys) {
@@ -992,11 +987,11 @@ function _nodeMetricsTable(nodes) {
     if (nums.length > 1 && metricMoved(Math.min(...nums), Math.max(...nums))) {
       best = metricGoodDirection(k) < 0 ? Math.min(...nums) : Math.max(...nums);
     }
-    h += '<tr><td>' + escapeHtml(k) + '</td>';
+    h += '<tr><td>' + esc(k) + '</td>';
     for (const v of vals) {
       if (typeof v !== 'number') { h += '<td>--</td>'; continue; }
       h += '<td' + (v === best ? ' class="cmp-best-max"' : '') + '>'
-        + escapeHtml(fmtMetricVal(v)) + '</td>';
+        + esc(fmtMetricVal(v)) + '</td>';
     }
     h += '</tr>';
   }
@@ -1034,19 +1029,19 @@ function runCompare() {
     const cellCount = node.cell_source ? node.cell_source.split(_CELL_SEP_RE).length : 0;
     const diff = summarizeDiff(node.git_diff);
     const expBadge = node.exp_id
-      ? `<a href="#" onclick="showDetail('${node.exp_id}');return false">→ exp ${escapeHtml(node.exp_id.slice(0,8))}</a>`
+      ? `<a href="#" onclick="showDetail('${node.exp_id}');return false">→ exp ${esc(node.exp_id.slice(0,8))}</a>`
       : '<span class="cmp-noexp">not promoted</span>';
     const ci = _imgThumbs(node);
     const imgRow = ci.count
       ? `<div class="cmp-result-label">Plots</div>${ci.html}` : '';
     return `<div class="cmp-col">
       <div class="cmp-col-head">
-        <span class="cmp-type cmp-type-${escapeHtml(node.node_type)}">${escapeHtml(node.node_type)}</span>
-        <span class="cmp-label">${escapeHtml(node.label || '(unlabeled)')}</span>
+        <span class="cmp-type cmp-type-${esc(node.node_type)}">${esc(node.node_type)}</span>
+        <span class="cmp-label">${esc(node.label || '(unlabeled)')}</span>
       </div>
       <div class="cmp-meta">${cellCount} cell${cellCount===1?'':'s'}${diff ? ' · ' + diff : ''} · ${expBadge}</div>
       <div class="cmp-result-label">Result${latest ? _copyBtn(latest) : ''}</div>
-      <pre class="cmp-result">${latest ? escapeHtml(latest) : '<span class="cmp-empty">(no captured output)</span>'}</pre>
+      <pre class="cmp-result">${latest ? esc(latest) : '<span class="cmp-empty">(no captured output)</span>'}</pre>
       ${imgRow}
     </div>`;
   }).join('');
@@ -1077,7 +1072,7 @@ async function renderSelectedNodeDetail(nodeId) {
   const latest = _getLatestOutput(node);
   const resultBlock = latest
     ? `<div><span class="section-title">Latest result${_copyBtn(latest)}</span>
-        <pre class="node-latest-result">${escapeHtml(latest)}</pre></div>`
+        <pre class="node-latest-result">${esc(latest)}</pre></div>`
     : '';
   const _imgs = _imgThumbs(node);
   const imgBlock = _imgs.count
@@ -1086,15 +1081,15 @@ async function renderSelectedNodeDetail(nodeId) {
   const renameable = node.node_type !== 'root';
   const labelHtml = renameable
     ? `<span class="node-label-text" id="node-label-text" title="Double-click to rename"
-         ondblclick="startNodeRename('${node.id}')">${escapeHtml(node.label || '')}</span>`
-    : escapeHtml(node.label || '');
+         ondblclick="startNodeRename('${node.id}')">${esc(node.label || '')}</span>`
+    : esc(node.label || '');
   // Clickable lineage breadcrumb (root → … → this node) so you can see where
   // this node sits in the tree and jump to any ancestor.
   const lineage = node.lineage || [];
   const breadcrumb = lineage.length
     ? `<div class="node-lineage">` +
-      lineage.map(a => `<a href="#" onclick="selectNode('${a.id}');return false" title="${escapeHtml(a.node_type || '')}">${escapeHtml(a.label || '(unlabeled)')}</a>`).join('<span class="bc-sep">›</span>') +
-      `<span class="bc-sep">›</span><span class="bc-current">${escapeHtml(node.label || '')}</span></div>`
+      lineage.map(a => `<a href="#" onclick="selectNode('${a.id}');return false" title="${esc(a.node_type || '')}">${esc(a.label || '(unlabeled)')}</a>`).join('<span class="bc-sep">›</span>') +
+      `<span class="bc-sep">›</span><span class="bc-current">${esc(node.label || '')}</span></div>`
     : '';
   // Remember which cell blocks are expanded so a re-render (note save, diff-mode
   // toggle) doesn't collapse them out from under the user.
@@ -1104,12 +1099,12 @@ async function renderSelectedNodeDetail(nodeId) {
   });
   detail.innerHTML = `
     ${breadcrumb}
-    <div><span class="section-title">${escapeHtml(node.node_type || '')}: ${labelHtml}</span></div>
+    <div><span class="section-title">${esc(node.node_type || '')}: ${labelHtml}</span></div>
     ${expLink}
     ${resultBlock}
     ${imgBlock}
     <div><span class="section-title">Note</span>
-      <textarea class="note-edit" id="node-note-input" placeholder="(no note)">${escapeHtml(noteVal)}</textarea>
+      <textarea class="note-edit" id="node-note-input" placeholder="(no note)">${esc(noteVal)}</textarea>
       <div class="note-actions">
         <button id="node-note-save" onclick="saveNodeNote('${node.id}')" disabled>Save note</button>
         <span class="note-save-status" id="node-note-status"></span>
@@ -1171,11 +1166,11 @@ function _imgThumbs(node) {
     const src = fileUrl(im.url);
     const cap = im.label || im.url.split('/').pop();
     return `<figure class="node-img">
-      <a href="${src}" target="_blank" rel="noopener" title="${escapeHtml(im.path || im.url)}">
-        <img src="${src}" alt="${escapeHtml(cap)}" loading="lazy"
+      <a href="${src}" target="_blank" rel="noopener" title="${esc(im.path || im.url)}">
+        <img src="${src}" alt="${esc(cap)}" loading="lazy"
           onerror="this.closest('.node-img').classList.add('img-missing')">
       </a>
-      <figcaption>${escapeHtml(truncate(cap, 40))}</figcaption>
+      <figcaption>${esc(truncate(cap, 40))}</figcaption>
     </figure>`;
   }).join('');
   const missing = all.length - imgs.length;
@@ -1205,7 +1200,7 @@ function _cellBlocksHtml(srcBlob, outBlob, extraClass) {
       // without dragging a selection — manual selection picks up the line-number
       // gutter spans and a stray click can collapse the cell. `data-line` stashes
       // the raw, gutter-free source for copyCellLine.
-      return `<span class="cl${stale ? ' cl-stale' : ''}" data-line="${escapeHtml(ln)}">`
+      return `<span class="cl${stale ? ' cl-stale' : ''}" data-line="${esc(ln)}">`
         + `<span class="ln">${k + 1}</span>${_highlightPy(ln)}`
         + (stale ? `<span class="cl-stale-mark" title="${STALE_PRINT_TITLE}">⚠</span>` : '')
         + `<button class="cl-copy" title="Copy this line" onclick="copyCellLine(this, event)">⧉</button>`
@@ -1213,7 +1208,7 @@ function _cellBlocksHtml(srcBlob, outBlob, extraClass) {
     }).join('');
     const out = (outputs[i] || '').trim();
     const outHtml = out
-      ? `<div class="cell-output-label">Out${_copyBtn(out)}</div><pre class="cell-output">${escapeHtml(out)}</pre>`
+      ? `<div class="cell-output-label">Out${_copyBtn(out)}</div><pre class="cell-output">${esc(out)}</pre>`
       : '';
     const staleChip = staleCount
       ? ` <span class="stale-print-badge" title="${STALE_PRINT_TITLE}">⚠ ${staleCount} stale?</span>` : '';
@@ -1305,17 +1300,17 @@ function _pairHunkRows(rows) {
 function renderDiffSection(diff, title) {
   if (!diff) return '';
   if (diff.startsWith('[no-commits-yet')) {
-    return `<div><span class="section-title">${escapeHtml(title)}</span>
+    return `<div><span class="section-title">${esc(title)}</span>
       <pre class="diff plain" style="font-style:italic">the repository had no commits yet (nothing to diff against).</pre></div>`;
   }
   if (diff.startsWith('[capture-failed')) {
-    return `<div><span class="section-title">${escapeHtml(title)}</span>
+    return `<div><span class="section-title">${esc(title)}</span>
       <pre class="diff plain" style="color:var(--yellow,#e8a735);font-style:italic">git diff failed to capture for this checkpoint (not a clean tree).</pre></div>`;
   }
   const parsed = _parseDiff(diff);
   if (!parsed.files.length) {
-    return `<div><span class="section-title">${escapeHtml(title)}</span>
-      <pre class="diff plain">${escapeHtml(diff)}</pre></div>`;
+    return `<div><span class="section-title">${esc(title)}</span>
+      <pre class="diff plain">${esc(diff)}</pre></div>`;
   }
   const mode = _diffMode();
   const summary = parsed.plus || parsed.minus
@@ -1331,7 +1326,7 @@ function renderDiffSection(diff, title) {
   ).join('');
   return `<div class="diff-section">
     <div class="diff-section-head">
-      <span class="section-title">${escapeHtml(title)}</span>
+      <span class="section-title">${esc(title)}</span>
       ${summary}
       ${toggle}
     </div>
@@ -1342,7 +1337,7 @@ function renderDiffSection(diff, title) {
 function _renderFileBlock(f, mode, openByDefault) {
   const label = _shortFileLabel(f.header);
   const head = `<summary class="diff-file-head">
-    <span class="diff-file-name">${escapeHtml(label)}</span>
+    <span class="diff-file-name">${esc(label)}</span>
     <span class="diff-file-stats">
       <span class="d-stat-add">+${f.plus}</span>
       <span class="d-stat-del">−${f.minus}</span>
@@ -1362,22 +1357,22 @@ function _renderHunkUnified(h) {
     const sign = r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ' ';
     return `<div class="du-row ${cls}">
       <span class="du-sign">${sign}</span>
-      <span class="du-text">${escapeHtml(r.text) || '&nbsp;'}</span>
+      <span class="du-text">${esc(r.text) || '&nbsp;'}</span>
     </div>`;
   }).join('');
-  return `<div class="diff-hunk-head">${escapeHtml(h.header)}</div>
+  return `<div class="diff-hunk-head">${esc(h.header)}</div>
     <div class="diff-unified">${rows}</div>`;
 }
 
 function _renderHunkSplit(h) {
   const cell = (r) => {
     if (!r) return `<td class="ds-cell ds-empty"></td>`;
-    return `<td class="ds-cell ds-${r.kind}"><span class="ds-text">${escapeHtml(r.text) || '&nbsp;'}</span></td>`;
+    return `<td class="ds-cell ds-${r.kind}"><span class="ds-text">${esc(r.text) || '&nbsp;'}</span></td>`;
   };
   const rowsHtml = _pairHunkRows(h.rows).map(p =>
     `<tr>${cell(p.left)}${cell(p.right)}</tr>`
   ).join('');
-  return `<div class="diff-hunk-head">${escapeHtml(h.header)}</div>
+  return `<div class="diff-hunk-head">${esc(h.header)}</div>
     <table class="diff-split"><tbody>${rowsHtml}</tbody></table>`;
 }
 
@@ -1448,7 +1443,7 @@ function startNodeRename(nodeId) {
     const r = await postApi('/api/session/' + _activeSessionId + '/rename-node',
       {node_id: nodeId, label: val});
     if (!r || r.error) {
-      alert('Could not rename node: ' + ((r && r.error) || 'unknown error'));
+      toast('Could not rename node: ' + ((r && r.error) || 'unknown error'));
       renderSelectedNodeDetail(nodeId);
       return;
     }
@@ -1479,7 +1474,7 @@ async function promoteBranch(nodeId) {
   const r = await postApi('/api/session/' + _activeSessionId + '/promote-to-checkpoint',
     {node_id: nodeId});
   if (!r || r.error) {
-    alert('Could not promote: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not promote: ' + ((r && r.error) || 'unknown error'));
     return;
   }
   _refreshTreeAndDetail(nodeId);
@@ -1495,9 +1490,9 @@ async function promoteBranch(nodeId) {
 function _renderNodeExpLink(node) {
   let inner;
   if (node.exp_id) {
-    const nm = node.exp_name ? ' — ' + escapeHtml(truncate(node.exp_name, 50)) : '';
+    const nm = node.exp_name ? ' — ' + esc(truncate(node.exp_name, 50)) : '';
     inner = `<a href="#" onclick="showDetail('${node.exp_id}');return false"
-         title="${escapeHtml(node.exp_id)}">${escapeHtml(node.exp_id.slice(0, 8))}${nm}</a>
+         title="${esc(node.exp_id)}">${esc(node.exp_id.slice(0, 8))}${nm}</a>
       <button class="node-exp-link-btn" onclick="startLinkExperiment('${node.id}')">Change</button>
       <button class="node-exp-link-btn ghost" onclick="unlinkExperiment('${node.id}')">Unlink</button>`;
   } else {
@@ -1519,7 +1514,7 @@ function startLinkExperiment(nodeId) {
   const box = document.getElementById('node-exp-link');
   if (!box) return;
   const opts = (allExperiments || [])
-    .map(e => `<option value="${escapeHtml(e.id)}">${escapeHtml(e.name || e.id)} · ${escapeHtml(e.id.slice(0, 8))}</option>`)
+    .map(e => `<option value="${esc(e.id)}">${esc(e.name || e.id)} · ${esc(e.id.slice(0, 8))}</option>`)
     .join('');
   box.innerHTML = `<span class="section-title">Link experiment</span>
     <select id="link-exp-select" class="link-exp-select">${opts || '<option value="">(no experiments)</option>'}</select>
@@ -1533,7 +1528,7 @@ async function saveLinkExperiment(nodeId) {
   const r = await postApi('/api/session/' + _activeSessionId + '/link-experiment',
     {node_id: nodeId, exp_id: sel.value});
   if (!r || r.error) {
-    alert('Could not link experiment: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not link experiment: ' + ((r && r.error) || 'unknown error'));
     return;
   }
   _refreshTreeAndDetail(nodeId);
@@ -1547,7 +1542,7 @@ async function unlinkExperiment(nodeId) {
   const r = await postApi('/api/session/' + _activeSessionId + '/link-experiment',
     {node_id: nodeId, exp_id: ''});
   if (!r || r.error) {
-    alert('Could not unlink: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not unlink: ' + ((r && r.error) || 'unknown error'));
     return;
   }
   _refreshTreeAndDetail(nodeId);
@@ -1563,7 +1558,7 @@ async function endSession() {
       'Everything stays viewable; this just closes the session.')) return;
   const r = await postApi('/api/session/' + _activeSessionId + '/end', {});
   if (!r || r.error) {
-    alert('Could not end session: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not end session: ' + ((r && r.error) || 'unknown error'));
     return;
   }
   delete _treeCache[_activeSessionId];
@@ -1576,11 +1571,11 @@ async function confirmDeleteNode(nodeId) {
   const preview = await postApi('/api/session/' + _activeSessionId + '/delete-node-preview',
     {node_id: nodeId});
   if (!preview || preview.error) {
-    alert('Could not preview delete: ' + ((preview && preview.error) || 'unknown error'));
+    toast('Could not preview delete: ' + ((preview && preview.error) || 'unknown error'));
     return;
   }
   if (preview.is_root) {
-    alert('Cannot delete the session root — use the session delete button instead.');
+    toast('Cannot delete the session root — use the session delete button instead.');
     return;
   }
   const label = preview.label || '(unlabeled)';
@@ -1621,10 +1616,6 @@ async function confirmDeleteNode(nodeId) {
     // Refresh session card counts (checkpoint/exp totals).
     loadSessionsList();
   } else {
-    alert('Could not delete node: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not delete node: ' + ((r && r.error) || 'unknown error'));
   }
 }
-
-// Alias for the shared esc() (identical body) — kept because many lines here
-// reference escapeHtml by name. See esc()/escJs() in js/mutations.py.
-function escapeHtml(s) { return esc(s); }

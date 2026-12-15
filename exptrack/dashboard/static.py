@@ -1,8 +1,13 @@
 """
 exptrack/dashboard/static.py — Dashboard HTML/CSS/JS (single-page app)
 
-Assembles DASHBOARD_HTML from modular parts in static_parts/. The CSS and JS
-bundles are served as separate `/static/dashboard.css` and
+The JS/CSS content lives in real files under ``static/{js,css}/``; this module
+concatenates them in the order of ``_JS_ORDER`` / ``_CSS_ORDER`` (a new file
+must be added there — ``tests/test_dashboard_static.py`` fails on a file that
+is on disk but not listed, or listed but missing). The HTML shell comes from
+``static_parts/html.py``.
+
+The CSS and JS bundles are served as separate `/static/dashboard.css` and
 `/static/dashboard.js` responses (referenced from the HTML via
 hash-versioned `<link>` / `<script src>`), so the browser caches the large
 JS/CSS across page reloads instead of re-parsing them inline every time. The
@@ -10,10 +15,44 @@ JS/CSS across page reloads instead of re-parsing them inline every time. The
 changes, so a stale bundle can never be served.
 """
 import hashlib
+from pathlib import Path
 
 from .static_parts.html import HTML_BODY, HTML_FOOTER, HTML_HEAD
-from .static_parts.scripts import get_all_js
-from .static_parts.styles import get_all_css
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+# Bundle order matters: core defines the shared state and helpers every other
+# section uses; init wires the page up and must run last.
+_JS_ORDER = (
+    "core", "highlight", "owl", "sidebar", "table", "experiments",
+    "inline_edit", "detail", "detail_tabs", "detail_header", "detail_overview",
+    "charts", "run_picker", "compare", "study_compare", "mutations", "notes", "timeline",
+    "image_compare", "labels", "list_filter", "stage", "manual", "matrix", "todos",
+    "commands", "confusion", "sessions", "trash", "tidy", "projects", "naming_settings",
+    "init",
+)
+# reset holds the tokens every later sheet refers to, so it comes first.
+_CSS_ORDER = (
+    "reset", "layout", "cards", "table", "detail", "charts", "code",
+    "timeline", "compare", "components", "labels", "images", "image_compare",
+    "toolbox", "sessions", "trash", "run_picker", "matrix",
+)
+
+
+def read_asset(kind: str, name: str) -> str:
+    """Return one section's source: ``read_asset("js", "core")`` reads ``static/js/core.js``."""
+    return (STATIC_DIR / kind / f"{name}.{kind}").read_text(encoding="utf-8")
+
+
+def get_all_js() -> str:
+    """Concatenate all JavaScript sections in bundle order."""
+    return "".join(read_asset("js", n) for n in _JS_ORDER)
+
+
+def get_all_css() -> str:
+    """Concatenate all CSS sections in bundle order."""
+    return "".join(read_asset("css", n) for n in _CSS_ORDER)
+
 
 # Assembled bundles + content hashes for cache-busting. Built once at import.
 DASHBOARD_CSS = get_all_css()

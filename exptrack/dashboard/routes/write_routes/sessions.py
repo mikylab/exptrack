@@ -16,14 +16,9 @@ def api_session_note_node(conn, session_id: str, body: dict) -> dict:
     text = body_str(body, "text")
     if not node_id:
         return {"error": "missing node_id"}
-    row = conn.execute(
-        "SELECT id, session_id FROM session_nodes WHERE id=? AND session_id=?",
-        (node_id, session_id),
-    ).fetchone()
-    if not row:
+    from exptrack.sessions.lifecycle import set_node_note
+    if not set_node_note(node_id, text, session_id=session_id).get("ok"):
         return {"error": "not found"}
-    conn.execute("UPDATE session_nodes SET note=? WHERE id=?", (text, node_id))
-    conn.commit()
     return {"ok": True}
 
 
@@ -34,7 +29,7 @@ def api_session_delete(conn, session_id: str, body: dict) -> dict:
     and linked experiments are untouched. `permanent: true` hard-deletes the
     session and its nodes (linked experiments preserved, session_node_id
     cleared)."""
-    from exptrack.sessions.manager import delete_session
+    from exptrack.sessions.lifecycle import delete_session
     permanent = bool(body.get("permanent"))
     if not delete_session(session_id, permanent=permanent):
         return {"error": "not found"}
@@ -43,7 +38,7 @@ def api_session_delete(conn, session_id: str, body: dict) -> dict:
 
 def api_session_restore(conn, session_id: str, body: dict) -> dict:
     """Restore a soft-deleted session from the Trash."""
-    from exptrack.sessions.manager import restore_session
+    from exptrack.sessions.lifecycle import restore_session
     if not restore_session(session_id):
         return {"error": "not found"}
     return {"ok": True}
@@ -51,7 +46,7 @@ def api_session_restore(conn, session_id: str, body: dict) -> dict:
 
 def api_session_purge(conn, session_id: str, body: dict) -> dict:
     """Permanently remove a trashed session (refuses a non-trashed session)."""
-    from exptrack.sessions.manager import purge_session
+    from exptrack.sessions.lifecycle import purge_session
     if not purge_session(session_id):
         return {"error": "not in trash"}
     return {"ok": True}
@@ -64,7 +59,7 @@ def api_session_finalize(conn, session_id: str, body: dict) -> dict:
 
     Body: {node_ids?: [..], study?: str, soft_delete?: bool}. When `node_ids`
     is omitted, all recommended (un-promoted, code-bearing) nodes are used."""
-    from exptrack.sessions.manager import finalize_session
+    from exptrack.sessions.lifecycle import finalize_session
     node_ids = body.get("node_ids")
     if node_ids is not None and not isinstance(node_ids, list):
         return {"error": "node_ids must be a list"}
@@ -100,7 +95,7 @@ def api_session_delete_node(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
     r = delete_node(node_id)
     if not r.get("ok"):
         return {"error": r.get("error", "delete failed")}
@@ -112,7 +107,7 @@ def api_session_preview_delete_node(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import preview_node_delete
+    from exptrack.sessions.lifecycle import preview_node_delete
     return preview_node_delete(node_id) or {"error": "not found"}
 
 
@@ -121,7 +116,7 @@ def api_session_restore_node(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import restore_node
+    from exptrack.sessions.lifecycle import restore_node
     r = restore_node(node_id)
     if not r.get("ok"):
         return {"error": r.get("error", "restore failed")}
@@ -133,7 +128,7 @@ def api_session_rename_node(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import rename_node
+    from exptrack.sessions.lifecycle import rename_node
     r = rename_node(node_id, body_str(body, "label"))
     if not r.get("ok"):
         return {"error": r.get("error", "rename failed")}
@@ -145,7 +140,7 @@ def api_session_promote_to_checkpoint(conn, session_id: str, body: dict) -> dict
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import promote_to_checkpoint
+    from exptrack.sessions.lifecycle import promote_to_checkpoint
     r = promote_to_checkpoint(node_id)
     if not r.get("ok"):
         return {"error": r.get("error", "promote failed")}
@@ -159,7 +154,7 @@ def api_session_link_experiment(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import link_experiment
+    from exptrack.sessions.materialize import link_experiment
     r = link_experiment(node_id, body.get("exp_id") or "")
     if not r.get("ok"):
         return {"error": r.get("error", "link failed")}
@@ -171,7 +166,7 @@ def api_session_materialize_experiment(conn, session_id: str, body: dict) -> dic
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
     r = materialize_experiment(node_id)
     if not r.get("ok"):
         return {"error": r.get("error", "could not create experiment"),
@@ -184,7 +179,7 @@ def api_session_purge_node(conn, session_id: str, body: dict) -> dict:
     node_id, err = _validate_session_node(conn, session_id, body)
     if err:
         return err
-    from exptrack.sessions.manager import purge_node
+    from exptrack.sessions.lifecycle import purge_node
     r = purge_node(node_id)
     if not r.get("ok"):
         return {"error": r.get("error", "purge failed")}
@@ -196,7 +191,7 @@ def api_session_empty_trash(conn, session_id: str, body: dict) -> dict:
     row = conn.execute("SELECT id FROM sessions WHERE id=?", (session_id,)).fetchone()
     if not row:
         return {"error": "not found"}
-    from exptrack.sessions.manager import empty_trash
+    from exptrack.sessions.lifecycle import empty_trash
     r = empty_trash(session_id)
     return {"ok": True, "nodes": r["nodes"], "images": r.get("images", {})}
 

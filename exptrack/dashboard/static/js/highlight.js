@@ -19,19 +19,19 @@ function _highlightPy(line) {
   re.lastIndex = 0;
   let out = '', m;
   while ((m = re.exec(line)) !== null) {
-    if (m[1]) out += `<span class="tok-com">${escapeHtml(m[1])}</span>`;
-    else if (m[2]) out += `<span class="tok-str">${escapeHtml(m[2])}</span>`;
-    else if (m[3]) out += `<span class="tok-dec">${escapeHtml(m[3])}</span>`;
-    else if (m[4]) out += `<span class="tok-num">${escapeHtml(m[4])}</span>`;
+    if (m[1]) out += `<span class="tok-com">${esc(m[1])}</span>`;
+    else if (m[2]) out += `<span class="tok-str">${esc(m[2])}</span>`;
+    else if (m[3]) out += `<span class="tok-dec">${esc(m[3])}</span>`;
+    else if (m[4]) out += `<span class="tok-num">${esc(m[4])}</span>`;
     else if (m[5]) {
       const w = m[5];
       const isCall = /^\s*\(/.test(line.slice(re.lastIndex));
       let cls = _PY_KW.has(w) ? 'tok-kw' : _PY_BI.has(w) ? 'tok-bi'
               : isCall ? 'tok-fn' : '';
-      out += cls ? `<span class="${cls}">${escapeHtml(w)}</span>` : escapeHtml(w);
+      out += cls ? `<span class="${cls}">${esc(w)}</span>` : esc(w);
     }
     else if (m[6]) out += m[6];               // whitespace — safe as-is
-    else out += escapeHtml(m[7]);
+    else out += esc(m[7]);
   }
   return out;
 }
@@ -95,7 +95,7 @@ function _wordSide(tokens, common, wordCls) {
   let out = '', buf = '', changed = '';
   const flushCommon = () => { if (buf) { out += _highlightPy(buf); buf = ''; } };
   const flushChanged = () => {
-    if (changed) { out += `<span class="${wordCls}">${escapeHtml(changed)}</span>`; changed = ''; }
+    if (changed) { out += `<span class="${wordCls}">${esc(changed)}</span>`; changed = ''; }
   };
   for (let i = 0; i < tokens.length; i++) {
     if (common[i]) { flushChanged(); buf += tokens[i]; }
@@ -234,7 +234,7 @@ function _diffRowsToHtml(rows, lineNumbers) {
       // Seed the counters from the @@ -a,b +c,d @@ header so numbers line up.
       const mm = /@@\s*-(\d+)(?:,\d+)?\s*\+(\d+)(?:,\d+)?\s*@@/.exec(r.text);
       if (mm) { oldNo = +mm[1]; newNo = +mm[2]; }
-      out += `<div class="dl dl-hunk">${lineNumbers ? '<span class="dl-no"></span>' : ''}${escapeHtml(r.text)}</div>`;
+      out += `<div class="dl dl-hunk">${lineNumbers ? '<span class="dl-no"></span>' : ''}${esc(r.text)}</div>`;
       continue;
     }
     if (r.kind === 'fold') {

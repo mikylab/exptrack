@@ -484,6 +484,22 @@ class TestRunFail:
         ).fetchone()
         assert json.loads(err_row["value"]) == "OOM killed"
 
+    def test_fail_fires_on_fail_plugins(self, tmp_project, monkeypatch):
+        """run-fail tells plugins, as run-finish does — it used to fire nothing."""
+        from exptrack.cli.pipeline_cmds import cmd_run_fail
+        from exptrack.plugins import registry
+
+        seen = []
+        monkeypatch.setattr(registry, "load_from_config", lambda conf: None)
+        monkeypatch.setattr(registry, "on_fail",
+                            lambda exp, err: seen.append((exp.id, exp.status, err)))
+        monkeypatch.setattr(registry, "on_finish",
+                            lambda exp: seen.append(("finish", exp.id)))
+
+        exp_id, _ = _start_exp("failing.sh")
+        _capture(cmd_run_fail, SimpleNamespace(id=exp_id, reason="OOM"))
+        assert seen == [(exp_id, "failed", "OOM")]
+
     def test_fail_default_reason(self, tmp_project):
         """run-fail without reason uses default message."""
         from exptrack.cli.pipeline_cmds import cmd_run_fail

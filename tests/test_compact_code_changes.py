@@ -271,7 +271,8 @@ def test_timeline_compact_preview_describes_the_write(conn):
     preview = preview_timeline_diff_compact(conn, ["tl"])
     assert compact_timeline_diffs(conn, ["tl"])["bytes"] == preview["bytes"]
     # And an already-compacted row is offered by neither.
-    assert preview_timeline_diff_compact(conn, ["tl"]) == {"events": 0, "bytes": 0}
+    assert preview_timeline_diff_compact(conn, ["tl"]) == {"events": 0, "bytes": 0,
+                                                         "run_ids": []}
 
 
 

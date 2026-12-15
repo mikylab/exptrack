@@ -52,11 +52,31 @@ instead of rejecting it. A text-defaulted key also accepts a dict, since a few
   "code_change_max_chars": 20000,
   "auto_capture": { "argparse": true, "argv": true, "notebook": true, "tensorboard": true,
                     "results_files": ["results.json", "metrics.json", "*_results.json", "*_metrics.json"],
+                    "stdout_metrics": true,
                     "notebook_new_run_on_hp_change": true, "environment": true },
-  "naming": { "max_param_keys": 4, "key_max_len": 8, "date_style": "none" },
+  "naming": { "max_param_keys": 4, "key_max_len": 8, "date_style": "mdy",
+              "pattern": "{date}_{script}_{params}_{id}", "max_len": 40,
+              "keys_by_script": {},
+              "generic_dirs": ["models", "model", "logs", "log", "checkpoints", "ckpt",
+                               "data", "output", "outputs", "results", "runs"] },
   "plugins": { "enabled": [] }
 }
 ```
+
+`naming.*` — how a generated run name is built (`core/naming.py:make_run_name`):
+`date_style` is `mdy` (`12.10.26`, also any unknown value), `readable` (`Dec10`),
+`numeric` (`1210`) or `none`; `pattern` orders `{date}`, `{script}`, `{params}`
+and `{id}` — a pattern without `{script}` degrades to the default and one
+without `{id}` gets `_{id}` appended, because the name is also the output
+folder and must stay unique; `max_len` (40) is met by dropping whole settings
+from the end, never date, script or id; `keys_by_script` maps a project-relative
+script path or a bare file name to the settings its names show (relative path
+wins; never an absolute path, since this file is shared between machines — set
+it with `exptrack name-keys`); `generic_dirs` are folder names skipped when a
+path setting is shortened to one folder. Without `keys_by_script`, names show
+the settings that differ from the previous run of the script, else the first
+`max_param_keys`. A project that set `date_style` before keeps that date format
+in the current name shape.
 
 `metric_commit_interval_ms` (default 250): how long a metric write may sit
 uncommitted, see the **Metric write cost at loop scale** pattern. `0` restores a
@@ -69,6 +89,11 @@ directory or the run's output dir; top-level numbers, nested dicts flattened to
 `outer/inner`; never a key the script already logged. `[]` turns it off; a
 value that is not a list of strings degrades to the default
 (`__main__._results_file_patterns`).
+
+`auto_capture.stdout_metrics` (default true): when `exptrack run` ends, the
+`key=value` / `key: value` numbers the script printed become metrics
+(`capture/printed_metrics.py`; never a key the run already has). Only `false`
+turns it off; any other value keeps the default.
 
 `auto_capture.notebook_new_run_on_hp_change` (default true): a notebook
 hyperparameter changed after the active run logged a metric finishes that run
@@ -89,6 +114,12 @@ hide the change** pattern. An unusable value degrades to the default.
 else is measured against, project-wide and per study. See the **A pinned
 reference is a target, not a lineage** pattern. Resolution stops at the project
 level — it never falls through to an implicit substitute.
+
+Both `*_by_study` maps are keyed by study name, so renaming or merging a study
+in the dashboard (`/api/merge-label`) moves the study's entry in each
+(`primary_metric.move_study_primary_metric`, `reference.move_study_reference`).
+On a merge where both names have an entry, the target's is kept and the response
+lists it in `config_kept_target`. Removing a study leaves its entries in place.
 
 `warn_duplicate_runs` (default true): print a one-line stderr notice at finish
 when a run repeats a configuration already run. See the **Three answers to "I
@@ -160,6 +191,15 @@ to be an `int`, so the crash class is gone at the source rather than patched
 reader by reader.
 
 ## Keys the full listing above did not cover
+
+`tidy` (`core/tidy.py`; each unusable value degrades to its default):
+`stale_days` (60) — how old an unmarked run must be to be suggested;
+`trash_days` (30) — the Trash grace period, the only age `--empty-trash`
+deletes past; `duplicate_days` (14) — how old an identical rerun must be;
+`crash_seconds` (60) — a failure shorter than this counts as a quick crash;
+`keep_best` (3) — how many of each script's best runs are never suggested;
+`nudge` (true) — the at-most-weekly reminder after `exptrack run` and `ls`.
+When it last spoke is in `.exptrack/tidy_nudge`, not here.
 
 `protect_on_rerun` (default `true`) — on an output-path conflict, archive the
 existing run's artifacts rather than writing over them.

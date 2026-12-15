@@ -6,15 +6,14 @@ on every script run: a core→capture import is the layering inversion that movi
 ``dataset.py`` into ``core/`` was meant to end, and a function-local import only
 hides such a dependency from the import graph rather than removing it. This
 module itself depends on nothing outside ``core``/``config``, so the move is
-free. ``capture/script_tracking.py`` remains as a re-export shim.
+free.
 """
 from __future__ import annotations
 
 import hashlib
-import subprocess
 from typing import TYPE_CHECKING
 
-from .git import _git_env
+from .git import _run_git
 from .utils import debug_log, summarize_changed_lines
 
 if TYPE_CHECKING:
@@ -42,16 +41,8 @@ def _tracked_status(root, rel) -> str:
     it runs only on the empty-diff path and ``_script_facts`` memoizes the
     result per (path, mtime, size).
     """
-    try:
-        r = subprocess.run(
-            ["git", "ls-files", "--error-unmatch", "--", str(rel)],
-            capture_output=True, text=True, timeout=10, cwd=str(root),
-            stdin=subprocess.DEVNULL, env=_git_env(),
-        )
-        return "clean" if r.returncode == 0 else "untracked"
-    except Exception as e:
-        debug_log(f"git ls-files failed for script: {e}")
-        return ""
+    ok, _ = _run_git("ls-files", "--error-unmatch", "--", str(rel), cwd=root)
+    return "clean" if ok else "untracked"
 
 
 def _script_facts(script_path: str) -> dict | None:
@@ -113,24 +104,15 @@ def _script_facts(script_path: str) -> dict | None:
         rel = p.resolve().relative_to(root.resolve())
     except ValueError:
         rel = p
-    try:
-        r = subprocess.run(
-            ["git", "diff", "HEAD", "--", str(rel)],
-            capture_output=True, text=True, timeout=10,
-            cwd=str(root), stdin=subprocess.DEVNULL, env=_git_env(),
-        )
-        if r.returncode != 0:
-            # No repository here, or git is unusable. Either way there is no
-            # commit to diff against, which is a different fact from "the
-            # script matches the last commit" and must not render as one.
-            script_diff, facts["code_status"] = "", "no_git"
-        else:
-            script_diff = r.stdout.strip()
-            facts["code_status"] = ("changed" if script_diff
-                                    else _tracked_status(root, rel))
-    except Exception as e:
-        debug_log(f"git diff failed for script: {e}")
+    ok, script_diff = _run_git("diff", "HEAD", "--", str(rel), cwd=root)
+    if not ok:
+        # No repository here, or git is unusable. Either way there is no
+        # commit to diff against, which is a different fact from "the
+        # script matches the last commit" and must not render as one.
         script_diff, facts["code_status"] = "", "no_git"
+    else:
+        facts["code_status"] = ("changed" if script_diff
+                                else _tracked_status(root, rel))
 
     changed = []
     for line in script_diff.splitlines():

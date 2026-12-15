@@ -39,7 +39,9 @@ Inspect
              [--since 7d]           Only runs since then (7d, 24h, or a date)
              [--param lr=0.01]      Only runs whose param matches (repeatable;
                                       values compare normalized)
-  exptrack show <id> [--timeline]   Full details (params, metrics, artifacts, diff)
+  exptrack show <id> [--timeline]   Full details (params, metrics, artifacts, diff),
+                                      what changed since the previous run, and
+                                      why a failed run failed
   exptrack timeline <id> [-c]       Execution timeline (--type to filter events)
   exptrack diff <id>                Colorized git diff from run time
     --patch [-o FILE]                 The raw diff only, for `git apply`
@@ -47,23 +49,29 @@ Inspect
   exptrack compare <id1> <id2> <id3>...
                                     N-way table: one column per run, a script
                                       row when they differ, varying params only
-    --format markdown|html            Print the comparison as tables instead —
+    --format markdown|html            Print the comparison as tables instead (md works too) —
                                       the document the dashboard's Compare Copy
                                       makes (--best: best point, not final)
-  exptrack vs-reference             Every run measured against the pinned
-                                      reference (--script, --study, -n)
+  exptrack vs-reference [id ...]    Every run (or just these) measured against
+                                      the pinned reference (--script, --study, -n)
   exptrack top [-l 10]              Rank runs by the primary metric
               [--script name]       Only one model
               [--study name]        Only one study
               [--best]              Rank by each run's best point, not its final
               [--include-running] [--exclude-failed]
-  exptrack history <nb> [id]        Notebook cell snapshot history
+              [--per-run]           One line per run (default: runs that differ
+                                      only in a seed average into one line,
+                                      mean ± std)
+  exptrack recap [--since 7d]       What you ran lately, per script: best result,
+                 [--format md] [-o FILE]  settings tried, failures, notes
+  exptrack history [nb] [id]        Notebook cell snapshot history (no nb: list notebooks)
   exptrack watch <id> [--interval]  Live-refresh a running experiment in the terminal
   exptrack studies                  List studies with run counts
   exptrack export <id> [--format]   Export as JSON, Markdown, text, HTML,
                                       CSV/TSV or params
                      [--full]       Every metric point + every artifact
                      [--max-artifacts N] Artifact list cap (0 = all)
+                     [--skip SECTIONS] Leave sections out (markdown/text/html)
                      [-o FILE]      Write to FILE (UTF-8) instead of stdout
   exptrack verify [id] [--backfill] Check artifact file integrity
   exptrack source [id]              Read back the code a run actually ran
@@ -78,6 +86,7 @@ Organize
   exptrack delete-study <name>      Remove study from all experiments
   exptrack stage <id> <N> [--name]  Set stage number and label
   exptrack note <id> "text"         Append note
+  exptrack note --last "text"       Note the newest run that has ended
   exptrack edit-note <id> "text"    Replace notes
   exptrack variant-of <id> <base>   Compare this run against <base> instead of
                                       the previous run by time; omit <base> to
@@ -96,16 +105,32 @@ Analysis Settings
                     [--study NAME]  Set for one study instead of the project
                     [--clear]       Clear it at that level
   exptrack reference                Show what is pinned, and where
+  exptrack name-keys <script> <key>...  Settings a script's run names show,
+                                          in order
+                    [--clear]       Back to naming by what changed
+  exptrack name-keys [<script>]     Show name settings (all scripts, or one)
 
 Clean Up
-  exptrack rm <id>                  Delete run (with confirmation)
-             [--trash]              Move to Trash instead (recoverable)
+  exptrack tidy                     What looks safe to clean up, grouped, with
+                                      sizes and reasons (changes nothing)
+               [--apply GROUPS]     crashed,duplicates,stale,checkpoints,orphans
+                                      or all (the three run groups): runs to
+                                      the Trash; files to the system Trash, or
+                                      .exptrack/trash/ on Windows (every file
+                                      is listed before it asks)
+               [--empty-trash]      Delete for good what has been in the Trash
+                                      over the grace period (default 30 days)
+               [--list] [--stale-days N] [--trash-days N] [--json] [--yes]
+  exptrack rm <id>                  Move run to the Trash (with confirmation)
+             [--permanent]          Delete for good, with its output files
              [--keep-files]         Delete records only, leave output files
+                                      (implies --permanent)
              [--shared-files keep|delete]
                                     Files another run also uses, or written
                                       after this run ended: keep them (the
                                       default) or delete them too. Interactive
                                       runs are asked; --yes does not answer this
+                                      (implies --permanent)
              [--yes]                Skip the prompt (required to script it)
   exptrack trash                    List runs in the Trash
   exptrack restore-run <id>         Bring a run back out of the Trash
@@ -199,8 +224,6 @@ Admin
                                       dashboard is stopped from anywhere
   exptrack ui logs [-n N] [-f]      Show (or follow, -f) the background
                                       dashboard's log
-  exptrack ui-stop [--port 7331]    Deprecated alias for `exptrack ui stop`
-                   [--force]
 
 Remote access
   exptrack tunnel add <name>        Save a remote dashboard (stored in
@@ -418,6 +441,20 @@ exptrack export <id> --max-artifacts 100
 dashboard the same payload is **Export → JSON (full)**, or
 `GET /api/export/<id>?format=json&full=1` directly.
 
+### A shorter readable export
+
+```bash
+exptrack export <id> --format markdown --skip packages,timeline
+```
+
+`--skip` leaves sections out of the markdown, text and HTML forms: `notes`,
+`params`, `variables`, `metrics`, `artifacts`, `environment` (Python, platform
+and packages), `packages` (just the package list), `timeline`, `code`. The run's
+header (ID, status, script, command, git) is always kept. Without `--skip`
+nothing is left out; JSON, CSV and params exports ignore it. The dashboard's
+**Settings → Display → Include in run exports** makes the same choice for every
+Export and Copy, with packages off by default.
+
 ---
 
 ## Reading `exptrack storage`
@@ -487,6 +524,30 @@ vary — with five runs, the constant ones push the differences off screen.
 Duplicate detection knows about models too: `model_a.py --lr 0.01` and
 `model_b.py --lr 0.01` are reported as *different scripts sharing a
 configuration*, not as "you already ran this".
+
+## How runs are named
+
+A generated name reads `12.10.26_train_lam0.1_new_one12_a3f2`: the start date,
+the script, the settings that tell the run apart, and the first characters of
+its id. The settings are the ones that changed since the previous run of the
+same script — unless you choose them:
+
+```bash
+exptrack name-keys train.py lambda data_dir model_dir   # always these, in this order
+exptrack name-keys scripts/train.py lr                  # one train.py among several
+exptrack name-keys train.py                             # show what is set
+exptrack name-keys train.py --clear                     # back to "what changed"
+```
+
+A path setting shows one folder: the one that differs from the previous run,
+or the last one that isn't a generic name like `models` or `logs` — so
+`experiments/new_one12/models` is `new_one12`. Names stay within
+`naming.max_len` characters (40) by dropping whole settings from the end; the
+run page lists every setting the name was built from. The run's output folder
+has the same name, and a name already in use gets a longer id rather than
+sharing a folder. Format, length and the generic folder list are in
+`.exptrack/config.json` under `naming`, and in the dashboard under
+Settings → Run names.
 
 ## Which metric a run is judged by
 

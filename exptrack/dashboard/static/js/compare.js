@@ -2,25 +2,6 @@
 
 // ── Export ──────────────────────────────────────────────────────────────────────
 
-let _exportCache = {};
-
-async function exportExp(id) {
-  owlSpeak('export');
-  _exportCache = {};
-  const container = document.getElementById('export-container');
-  const fmts = ['json','markdown','csv','tsv','plain'];
-  let btns = fmts.map(f =>
-    '<button class="action-btn" id="export-btn-' + f + '" onclick="doExport(\'' + id + '\',\'' + f + '\')">' +
-    f.toUpperCase().replace('PLAIN','Plain Text').replace('MARKDOWN','Markdown') + '</button>'
-  ).join('');
-  container.innerHTML = '<div class="export-panel">' +
-    '<div class="export-actions">' + btns +
-    '<button class="action-btn" onclick="downloadExport()">Download File</button>' +
-    '<button class="action-btn" onclick="copyExport()">Copy to Clipboard</button>' +
-    '<button class="action-btn" onclick="this.closest(\'.export-panel\').remove()">Close</button>' +
-    '</div><pre id="export-content" style="display:none"></pre></div>';
-}
-
 // The run header has three of these menus; each used to stay open until its
 // own button was clicked again, so they stacked on top of one another.
 function toggleDetailExport(btn) {
@@ -64,7 +45,8 @@ async function _fetchExportText(id, fmt, opts) {
     const serverFmt = fmt === 'plain' ? 'text' : fmt;
     const data = await api('/api/export/' + id + '?format=' + serverFmt +
                            (full ? '&full=1' : '') +
-                           (opts && opts.patch === false ? '&patch=0' : ''));
+                           (opts && opts.patch === false ? '&patch=0' : '') +
+                           exportSkipQuery());
     if (!data || data.error) return null;
     if (fmt === 'markdown') {
       text = data.markdown || JSON.stringify(data, null, 2);
@@ -102,11 +84,6 @@ async function copyExportFmt(id, fmt) {
   // Markdown carries its HTML rendering, so a paste into OneNote is tables.
   await copyRich(d.text, d.html, fmt === 'plain' ? 'plain text' : fmt);
 }
-
-// Legacy compat — used by bulk export sidebar
-async function doExport(id, fmt) { await downloadExportFmt(id, fmt); }
-function downloadExport() {}
-function copyExport() {}
 
 // ── Compare ────────────────────────────────────────────────────────────────────
 
@@ -149,12 +126,17 @@ async function populateMultiCompareSelector(preselect) {
 }
 
 // One removable run chip, labelled the same way wherever runs are staged.
-// Middle-ellipsis, not a CSS overflow clip: clipping cuts the tail, which is
-// the only part of an auto-generated name that differs — six chips all reading
-// `Aug12_train__lr0.05_epochs20_modelcnn…` name one run six times.
+// An auto-generated name drops its leading date (every chip in a comparison
+// usually shares it); a name the user typed is shown as typed — `Run1_adam`
+// and `Run2_adam` both read `adam` when the date pattern was applied to every
+// label. Cut only past 48 characters: at 30, `12.10.26_train_l…01_bs128_a70d`
+// lost the settings that tell chips apart. A cut is mid-name, never a tail clip.
 function _cmpChipHtml(id, removeFn, removeTitle) {
   const label = _cmpLabelFor(id);
-  return '<span class="cmp-chip" title="' + esc(label) + '">' + esc(midEllipsis(label, 30)) +
+  const e = _cmpExpFor(id);
+  const auto = !!(e && e.name_is_auto) && splitQualifiedRunId(id).project === '';
+  const shown = midEllipsis(auto ? label.replace(_NEW_NAME_DATE_RE, '') : label, 48);
+  return '<span class="cmp-chip" title="' + esc(label) + '">' + esc(shown) +
     '<button class="cmp-chip-x" title="' + esc(removeTitle) + '" ' +
     'onclick="' + removeFn + '(\'' + escJsAttr(id) + '\')">&times;</button></span>';
 }
@@ -257,7 +239,7 @@ function _cmpWorkingTreeFiles(a, b) {
   // '[diff-unavailable]') — a status, never diff text. Two runs carrying
   // different markers are not two runs whose code differed.
   if (da.startsWith('[') || db.startsWith('[')) return [];
-  if (da === db || typeof _parseDiff !== 'function') return [];
+  if (da === db) return [];
   // Per file, keep two things: a key for "did this differ between the runs?",
   // and the file's post-image *as this run saw it* — the hunks' context and
   // added lines, i.e. what the file actually contained when the run started.
@@ -286,7 +268,7 @@ function _cmpWorkingTreeFiles(a, b) {
 // `lineNumbers` is false for a working-tree reconstruction, whose line numbers
 // would be those of the hunks rather than of the file.
 function _cmpCodeBlockHtml(label, a, b, lineNumbers) {
-  const rows = (typeof _lineDiffRows === 'function') ? _lineDiffRows(a || '', b || '') : null;
+  const rows = _lineDiffRows(a || '', b || '');
   return '<div class="cmp-code-block"><div class="cmp-code-label">' + esc(label) + '</div>'
     + (rows ? _renderDiffRows(rows, lineNumbers)
             : '<pre class="cell-code">' + esc(b || a || '') + '</pre>')
@@ -389,7 +371,8 @@ async function _fetchPairExtras(id1, id2, projectId) {
   // api() returns null on failure and reports it itself; the pair panels are an
   // addition to the comparison, so a failure here must not take the whole view
   // down with it.
-  if (!cmp || cmp.error || cmp.exp1?.error || cmp.exp2?.error) return null;
+  // A run's `error` is its traceback; a missing run is the one without an id.
+  if (!cmp || cmp.error || !cmp.exp1?.id || !cmp.exp2?.id) return null;
   const imgs1 = ((img1 || {}).images || []).slice();
   const imgs2 = ((img2 || {}).images || []).slice();
   mergeArtifactImages(imgs1, (img1 || {}).artifact_images);
@@ -618,52 +601,12 @@ function _repaintCmpImageCols(focusSide) {
   }
 }
 
-// How many members of a numbered series one cell shows before it says how many
-// more there are. The row exists to make two runs' series comparable at a
-// glance; rendering 200 thumbnails per cell rebuilds the unreadable page the
-// grouping was introduced to replace.
-const CMP_FAMILY_CELL_LIMIT = 6;
-
-// Natural order, so `x_2.png` precedes `x_10.png` and the same index sits at
-// the same position in both runs' strips — which is the whole basis on which a
-// reader compares two series side by side.
-function _sortImageStrip(imgs) {
-  const keyOf = (i) => pathBase(i.path).toLowerCase();
-  return [...imgs].sort((a, b) => keyOf(a).localeCompare(keyOf(b),
-    undefined, {numeric: true, sensitivity: 'base'}));
-}
-
-// One run's contribution to a group: a single image, a strip of them, or the
-// stated absence of either.
-function _imageCellHtml(imgs) {
-  if (!imgs.length) {
-    return '<div style="color:var(--muted);font-size:12px;padding:20px;text-align:center">No image</div>';
-  }
-  const shown = imgs.slice(0, CMP_FAMILY_CELL_LIMIT);
-  let h = imgs.length > 1 ? '<div class="cmp-family-strip">' : '';
-  for (const img of shown) {
-    const label = img.label || pathBase(img.path);
-    h += '<div class="cmp-family-item">'
-      + '<img src="' + fileUrl(img.path, img._project) + '" alt="' + esc(label)
-      + '" onclick="openImageModal(this.src,\'' + escJsAttr(label) + '\')">'
-      + '<div class="multi-compare-image-name" title="' + esc(img.path) + '">'
-      + esc(label) + '</div></div>';
-  }
-  h += imgs.length > 1 ? '</div>' : '';
-  // Never a silent truncation: the count above says the total, this says what
-  // this cell left out.
-  if (imgs.length > shown.length) {
-    h += '<div class="cmp-trunc-note">+' + (imgs.length - shown.length)
-      + ' more in this run</div>';
-  }
-  return h;
-}
-
 function multiChartId(i) { return 'multi-chart-' + i; }
 
 // ── Multi Compare ───────────────────────────────────────────────────────────
 
-const MULTI_COLORS = ['#2c5aa0','#2d7d46','#c0392b','#7c3aed','#d4820f','#1abc9c','#e74c3c','#3498db','#9b59b6','#f39c12'];
+// Run j is drawn in chartColor(j) — the dashboard's one validated categorical
+// palette (charts.js), so Compare's series are colour-blind-safe too.
 let multiCharts = {};
 
 // Request tokens for the two compare surfaces. Two rapid clicks interleave —
@@ -831,8 +774,14 @@ function _repaintComparison() {
                          ++_multiCmpToken, _lastComparison.series);
 }
 
+// Logged settings (see metricJudgedDirection) on screen in the last Compare
+// render, so a click on one cycles unjudged → higher → lower → unjudged.
+let _cmpLoggedSettings = new Set();
+
 function toggleMetricPolarity(key) {
-  const next = metricGoodDirection(key) < 0 ? 'higher' : 'lower';
+  const set = _metricPolarityOverrides()[key];
+  let next = metricGoodDirection(key) < 0 ? 'higher' : 'lower';
+  if (_cmpLoggedSettings.has(key)) next = !set ? 'higher' : set === 'higher' ? 'lower' : '';
   setMetricPolarity(key, next);
   // Repaint from the payload we already have. Re-running the comparison meant
   // a POST plus one /api/metrics request per run — 21 requests for a 20-run
@@ -941,7 +890,9 @@ async function copyComparisonLink() {
 // whose every column read `Aug12_train__lr0…` — a comparison you cannot tell
 // apart by the thing being compared. `midEllipsis` keeps both ends, and the
 // full name is on the title.
-function _cmpColName(name) { return midEllipsis(name, 24); }
+// Whole: a column header wraps instead (compare.css). Cut at 24 characters it
+// lost the end of an auto name, which is where two runs of a sweep differ.
+function _cmpColName(name) { return String(name == null ? '' : name); }
 
 // Compare is the one surface that may span projects, and two projects can hold
 // runs with the same name — auto-generated names come from one shared
@@ -1015,7 +966,7 @@ function _cmpSeriesKeyHtml(entries) {
     '<a class="cmp-key-item" href="#" title="' + esc(e.name) +
       '" onclick="showDetail(\'' + escJsAttr(e.id) + '\');return false">' +
       '<span class="cmp-key-swatch" style="background:' + esc(e.color) + '"></span>' +
-      '<span class="cmp-key-name">' + esc(midEllipsis(e.name, 34)) + '</span>' +
+      '<span class="cmp-key-name">' + esc(e.name) + '</span>' +
       '<span class="cmp-key-id">' + esc(String(e.id).slice(0, 6)) + '</span>' +
       (e.params.length
         ? '<span class="cmp-key-params">' + e.params.map(([k, v, common]) =>
@@ -1043,7 +994,7 @@ function _multiSeriesKeyHtml(exps, ranked) {
     const params = keys.filter(k => (e.params || {})[k] !== undefined)
       .map(k => [k, (e.params || {})[k], exps.length > 2 && mode[k] === JSON.stringify(e.params[k])]);
     params.sort((a, b) => Number(a[2]) - Number(b[2]));
-    return {color: MULTI_COLORS[j % MULTI_COLORS.length], name: e.name, id: e.id, params};
+    return {color: chartColor(j), name: e.name, id: e.id, params};
   }));
 }
 
@@ -1205,8 +1156,8 @@ async function _renderMultiCurves(exps, keys, token, cachedSeries, labelKeys) {
       datasets.push({
         label: labelOf(e),
         data: pts.map(p => ({x: p.step ?? p.i ?? 0, y: p.value})),
-        borderColor: MULTI_COLORS[j % MULTI_COLORS.length],
-        backgroundColor: MULTI_COLORS[j % MULTI_COLORS.length],
+        borderColor: chartColor(j),
+        backgroundColor: chartColor(j),
         borderWidth: 2, pointRadius: 0, tension: 0.15,
       });
     });
@@ -1217,11 +1168,13 @@ async function _renderMultiCurves(exps, keys, token, cachedSeries, labelKeys) {
       options: {
         responsive: true,
         interaction: {mode: 'nearest', intersect: false},
-        plugins: {legend: {display: true, labels: {font: {family: "'IBM Plex Mono'"}}}},
+        // The colour key above the grid names every run once; a legend on
+        // each small chart repeated it, and took a third of each chart.
+        plugins: {legend: {display: false}},
         scales: {
           x: {type: 'linear',
-              title: {display: true, text: 'Step', font: {family: "'IBM Plex Mono'"}}},
-          y: {title: {display: true, text: k, font: {family: "'IBM Plex Mono'"}}},
+              title: {display: true, text: 'Step', font: {family: chartFontFamily()}}},
+          y: {title: {display: true, text: k, font: {family: chartFontFamily()}}},
         },
       },
     });
@@ -1329,13 +1282,17 @@ function _multiMetricRowHtml(exps, k, pair) {
   // since the Pareto goal selectors, but only that one view exposed it — so on
   // any metric the name heuristic reads wrong (`score_gap`, `drift`), the
   // best/worst tint here was simply wrong with no way to correct it.
-  const lowerIsBetter = metricGoodDirection(k) < 0;
-  let html = '<tr><td><button class="cmp-polarity" title="'
-    + esc(lowerIsBetter ? 'lower is better — click to flip'
-                        : 'higher is better — click to flip')
+  const dir = metricJudgedDirection(k, exps);
+  const lowerIsBetter = dir < 0;
+  if (metricShadowsSetting(k, exps)) _cmpLoggedSettings.add(k);
+  const title = dir === 0
+    ? 'A logged value of the setting ' + k + ', not a result, so neither end is better. Click to judge it higher is better'
+    : (lowerIsBetter ? 'lower is better — click to flip' : 'higher is better — click to flip');
+  let html = '<tr><td><button class="cmp-polarity" title="' + esc(title)
     + '" onclick="toggleMetricPolarity(\'' + escJsAttr(k) + '\')">'
-    + esc(k) + ' <span class="cmp-polarity-arrow">'
-    + (lowerIsBetter ? '\u2193' : '\u2191') + '</span></button></td>';
+    + esc(k) + (dir === 0 ? ' <span class="metric-logged">logged</span>'
+      : ' <span class="cmp-polarity-arrow">' + (lowerIsBetter ? '↓' : '↑') + '</span>')
+    + '</button></td>';
   const nums = exps.map(e => (e.metrics || {})[k]).filter(v => typeof v === 'number');
   const mn = nums.length ? Math.min(...nums) : null;
   const mx = nums.length ? Math.max(...nums) : null;
@@ -1349,7 +1306,7 @@ function _multiMetricRowHtml(exps, k, pair) {
   for (const e of exps) {
     const v = (e.metrics || {})[k];
     let cls = '';
-    if (typeof v === 'number' && spread) {
+    if (typeof v === 'number' && spread && dir !== 0) {
       if (v === best) cls = ' class="cmp-best-max"';
       else if (v === worst) cls = ' class="cmp-best-min"';
     }
@@ -1365,7 +1322,7 @@ function _multiMetricRowHtml(exps, k, pair) {
     // `metricDelta` is the shared polarity-aware renderer the pair tab used, so
     // green still means better rather than bigger.
     const a = (exps[0].metrics || {})[k], b = (exps[1].metrics || {})[k];
-    html += '<td>' + metricDelta(a, b, k).html + '</td>';
+    html += '<td>' + metricDelta(a, b, k, dir).html + '</td>';
   }
   return html + '</tr>';
 }
@@ -1553,7 +1510,7 @@ function _spreadColorMap(exps, colorKeys) {
   const map = new Map();
   for (const e of exps) {
     const t = _spreadValueText((e.params || {})[_spreadColorBy]);
-    if (!map.has(t)) map.set(t, MULTI_COLORS[map.size % MULTI_COLORS.length]);
+    if (!map.has(t)) map.set(t, chartColor(map.size));
   }
   return map;
 }
@@ -1587,8 +1544,10 @@ function _multiSpreadHtml(exps, keys, labelKeys) {
     const vals = pts.map(p => p.v);
     const lo = Math.min(...vals), hi = Math.max(...vals);
     if (!metricMoved(lo, hi)) { same.push(k + ' = ' + _spreadFmt(lo)); return; }
-    const dir = metricGoodDirection(k);
-    const best = pts.reduce((a, b) => ((dir < 0 ? b.v < a.v : b.v > a.v) ? b : a));
+    const dir = metricJudgedDirection(k, exps);
+    if (metricShadowsSetting(k, exps)) _cmpLoggedSettings.add(k);
+    const best = dir === 0 ? null
+      : pts.reduce((a, b) => ((dir < 0 ? b.v < a.v : b.v > a.v) ? b : a));
     const dots = pts.map(p => {
       // Inset by the largest dot's radius at both ends: placed on the track's
       // own edges, the lowest and highest runs' dots sat on the min and max
@@ -1604,12 +1563,12 @@ function _multiSpreadHtml(exps, keys, labelKeys) {
     rows += '<div class="spread-row" data-spread="' + i + '" onclick="toggleSpreadChart(' + i + ')"'
       + ' title="Click for the full chart, best first">'
       + '<span class="spread-key" title="' + esc(k) + '">' + esc(abbrevMetric(k))
-      + ' <span class="spread-goal">' + (dir < 0 ? '↓ lower is better' : '↑ higher is better') + '</span>' + partial + '</span>'
+      + ' <span class="spread-goal">' + (dir === 0 ? 'logged setting, not ranked' : dir < 0 ? '↓ lower is better' : '↑ higher is better') + '</span>' + partial + '</span>'
       + '<span class="spread-lo">' + esc(_spreadFmt(lo)) + '</span>'
       + '<span class="spread-track">' + dots + '</span>'
       + '<span class="spread-hi">' + esc(_spreadFmt(hi)) + '</span>'
-      + '<span class="spread-best">best <strong>' + esc(_spreadFmt(best.v)) + '</strong> '
-      + esc(labels[best.j]) + '</span>'
+      + (best ? '<span class="spread-best">best <strong>' + esc(_spreadFmt(best.v)) + '</strong> '
+        + esc(labels[best.j]) + '</span>' : '<span class="spread-best"></span>')
       + '</div><div class="spread-chart" id="spread-chart-' + i + '" style="display:none">'
       + '<canvas id="' + multiChartId(i) + '"></canvas></div>';
   });
@@ -1665,7 +1624,7 @@ function toggleSpreadChart(i) {
   box.style.display = '';
   const canvas = document.getElementById(multiChartId(i));
   if (!canvas) return;
-  const dir = metricGoodDirection(k);
+  const dir = metricJudgedDirection(k, st.exps);
   const pts = _spreadPoints(st.exps, k).sort((a, b) => (dir < 0 ? a.v - b.v : b.v - a.v));
   const colors = pts.map(p => _spreadRunColor(st.exps[p.j], _spreadCmap) || '#8a8a8a');
   box.style.height = Math.max(120, 22 * pts.length + 50) + 'px';
@@ -1680,8 +1639,8 @@ function toggleSpreadChart(i) {
       indexAxis: 'y', responsive: true, maintainAspectRatio: false, animation: false,
       plugins: {legend: {display: false}},
       scales: {
-        x: {title: {display: true, text: k, font: {family: "'IBM Plex Mono'"}}},
-        y: {ticks: {font: {family: "'IBM Plex Mono'", size: 11}}},
+        x: {title: {display: true, text: k, font: {family: chartFontFamily()}}},
+        y: {ticks: {font: {family: chartFontFamily(), size: 11}}},
       },
     },
   });

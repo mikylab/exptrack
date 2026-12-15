@@ -4,8 +4,11 @@
 // with the 16+ JS modules that reference them directly.
 let currentFilter = '';
 let searchQuery = '';
-let tagFilter = '';
-let studyFilter = '';
+// Tag filters are a set read as "any of these"; the study filter holds at most
+// one name (a study is a place you work in, so picking one replaces the last).
+// A study and tags combine: the run is in the study AND has one of the tags.
+let tagFilters = new Set();
+let studyFilters = new Set();
 let charts = {};
 let selectedIds = new Set();
 let pinnedIds = new Set(JSON.parse(localStorage.getItem('exptrack-pinned') || '[]'));
@@ -47,6 +50,9 @@ let clickTimer = null;
 let currentTimezone = localStorage.getItem('exptrack-tz') || '';
 let allKnownTags = []; // {name, count}[]
 let allKnownStudies = []; // {name, count}[]
+// True once /api/all-studies has answered, so an empty library means "no
+// studies" rather than "not loaded yet" (stale compare picks are pruned then).
+let allKnownStudiesLoaded = false;
 let highlightMode = localStorage.getItem('exptrack-highlight') === 'true';
 // Sidebar grouping mode: '' | 'study' | 'script' | 'day' | 'git_branch'.
 // Cycled by the sidebar header button; see SIDEBAR_GROUP_MODES in sidebar.js
@@ -63,7 +69,7 @@ let expandedScriptGroups = new Set(JSON.parse(localStorage.getItem('exptrack-exp
 let expandedDayGroups = new Set(JSON.parse(localStorage.getItem('exptrack-expanded-days') || '[]'));
 let expandedBranchGroups = new Set(JSON.parse(localStorage.getItem('exptrack-expanded-branches') || '[]'));
 let autoRefreshTimer = null;
-// Date-range filter ('' = all time, 'today', '7d', '30d') and "needs naming"
+// Date-range filter ('' = all time, 'today', 'yesterday', '7d', '30d', 'custom:FROM:TO') and "needs naming"
 // (only runs that still carry their auto-generated name). Both apply globally
 // to the sidebar and the main table via getFilteredExperiments.
 let dateRange = localStorage.getItem('exptrack-date-range') || '';
@@ -143,6 +149,16 @@ function latestMetricsMap(metricsArray) {
   return Object.fromEntries(metricsArray.map(m => [m.key, m.last]));
 }
 
+// A number for a narrow cell: 3 significant figures, so a small value keeps
+// its digits (`0.0003`, not `0.000`) and a large one isn't padded.
+function fmtCellNum(v) {
+  if (typeof v !== 'number' || !isFinite(v)) return String(v);
+  if (v === 0) return '0';
+  const a = Math.abs(v);
+  if (a >= 1e5 || a < 1e-3) return v.toExponential(2);
+  return String(Number(v.toPrecision(3)));
+}
+
 function fmtMetricVal(v) {
   return v !== undefined && v !== null ? (typeof v === 'number' ? v.toFixed(4) : String(v)) : '--';
 }
@@ -182,6 +198,25 @@ function metricGoodDirection(key) {
   return 1;
 }
 
+// A metric named like one of the runs' own settings — a scheduler's logged
+// `lr`, an annealed `temperature` — is a value the run *tracked*, not a result.
+// Judged by the name heuristic, a higher learning rate was "better": tinted
+// green in Compare, ringed as "best" in Metric spread, ▲ green in vs previous.
+// Such a metric has no direction until the user gives it one on purpose; an
+// override always wins.
+function metricShadowsSetting(key, exps) {
+  const k = String(key || '');
+  return (exps || []).some(e => e && Object.keys(e.params || {})
+    .some(p => p.replace(/^-+/, '') === k));
+}
+
+// metricGoodDirection, but 0 (no better/worse) for a logged setting nobody
+// has judged. `exps` are the runs on screen, whose params decide that.
+function metricJudgedDirection(key, exps) {
+  if (!_metricPolarityOverrides()[String(key || '')] && metricShadowsSetting(key, exps)) return 0;
+  return metricGoodDirection(key);
+}
+
 // The overrides as the server states goals: `{key: "min"|"max"}`. Sent with
 // any request whose answer depends on which direction is better, so the two
 // ends of one table can't disagree about who won.
@@ -209,6 +244,12 @@ function setMetricPolarity(key, dir) {
 // in, so a render loop over one metric resolves it once instead of per row.
 function _deltaVisual(key, d, dir) {
   const gd = dir === undefined ? metricGoodDirection(key) : dir;
+  // 0: a logged setting (metricJudgedDirection) — the move is shown, not judged.
+  if (gd === 0) {
+    return {better: false, neutral: true, arrow: d > 0 ? '&#x25B2;' : '&#x25BC;',
+            color: 'var(--muted)',
+            title: key + ' is a logged value of a setting, not a result: neither direction is better'};
+  }
   const better = d * gd > 0;
   return {
     better: better,
@@ -222,14 +263,15 @@ function _deltaVisual(key, d, dir) {
 // Delta cell for a numeric metric going from `before` to `after` — shared by
 // Compare's metrics table and the Overview "What changed" card so the
 // arrow/color/percent formatting can't drift between the two. `key` selects the
-// metric's polarity; omitting it falls back to higher-is-better.
-function metricDelta(before, after, key) {
+// metric's polarity; omitting it falls back to higher-is-better. `dir`, when
+// given, is the caller's resolved direction (0 for a logged setting).
+function metricDelta(before, after, key, dir) {
   if (before === undefined || after === undefined || typeof before !== 'number' || typeof after !== 'number') {
     return { differs: before !== after, html: '' };
   }
   const d = after - before;
   if (!metricMoved(before, after)) return { differs: false, html: '' };
-  const vis = _deltaVisual(key, d);
+  const vis = _deltaVisual(key, d, dir);
   const html = '<span style="color:' + vis.color + '" title="' + esc(vis.title) + '">'
     + vis.arrow + ' ' + fmtDeltaNum(d) + fmtDeltaPct(d, before) + '</span>';
   return { differs: true, html };
@@ -314,12 +356,14 @@ const ALL_COLUMNS = [
   {id: 'cb', label: '', sortable: false, defaultOn: true, width: 32},
   {id: 'id', label: 'ID', sortable: true, defaultOn: false, width: 50},
   // Name and Metrics carry the information you scan for, so they get the width;
-  // Tags/Studies/Stage are frequently empty and were hoarding it (see
-  // EMPTY_COL_WIDTH below, which shrinks any column with no data on screen).
+  // Stage and Notes are frequently empty and are left out when they are (see
+  // emptyCollapsedCols below).
   {id: 'name', label: 'Name', sortable: true, defaultOn: true, width: 250},
+  // Studies then tags, one line beside the name (labelsCellHtml in labels.js).
+  // It replaced separate Tags and Studies columns, 84px each, which clipped
+  // every name; after Status, two lines tall, it pushed Result out of reach.
+  {id: 'labels', label: 'Labels', sortable: true, defaultOn: true, width: 180},
   {id: 'status', label: 'Status', sortable: true, defaultOn: true, width: 86},
-  {id: 'tags', label: 'Tags', sortable: true, defaultOn: true, width: 84},
-  {id: 'studies', label: 'Studies', sortable: true, defaultOn: true, width: 84},
   {id: 'stage', label: 'Stage', sortable: true, defaultOn: true, width: 70},
   {id: 'notes', label: 'Notes', sortable: false, defaultOn: true, width: 112},
   // The number each run is judged by, resolved server-side (run → study →
@@ -365,32 +409,58 @@ function getColumnDef(colId) {
 
 // Param keys present across the loaded runs, each flagged with whether its
 // value actually varies — the varying ones are what you want as columns.
+//
+// `spread` is the share of runs NOT on the param's most common value (a run
+// without the param counts as its own value). Varying params rank by it, so a
+// swept `lr` (4 values over 20 runs: 0.75) comes before a `crash` flag set on
+// one run (0.05). Ranking alphabetically let `bs, crash, data_dir, epochs`
+// fill the four auto columns and left `lr`, the setting being swept, out.
 function paramColCandidates(exps) {
-  const seen = new Map();   // key -> Set of JSON-stringified values
+  const seen = new Map();   // key -> Map of JSON-stringified value -> count
   const rows = exps || (Array.isArray(allExperiments) ? allExperiments : []);
   for (const e of rows) {
     for (const [k, v] of Object.entries(e.params || {})) {
       if (!isParamColCandidate(k)) continue;
-      if (!seen.has(k)) seen.set(k, new Set());
+      if (!seen.has(k)) seen.set(k, new Map());
       const vals = seen.get(k);
-      if (vals.size < 8) vals.add(JSON.stringify(v));   // cap: we only need >1
+      const j = JSON.stringify(v);
+      vals.set(j, (vals.get(j) || 0) + 1);
     }
   }
+  const n = rows.length || 1;
   return [...seen.entries()]
-    .map(([key, vals]) => ({key, varies: vals.size > 1}))
-    // Varying params first, then alphabetical — the useful ones land on top.
-    .sort((a, b) => (a.varies === b.varies)
-      ? a.key.localeCompare(b.key)
-      : (a.varies ? -1 : 1));
+    .map(([key, vals]) => {
+      const counts = [...vals.values()];
+      const missing = n - counts.reduce((a, b) => a + b, 0);
+      const top = Math.max(missing, ...counts);
+      const varies = vals.size + (missing > 0 ? 1 : 0) > 1;
+      return {key, varies, spread: varies ? 1 - top / n : 0};
+    })
+    // Varying params first, most varied first, then alphabetical.
+    .sort((a, b) => (a.varies !== b.varies) ? (a.varies ? -1 : 1)
+      : (b.spread - a.spread) || a.key.localeCompare(b.key));
+}
+
+// Saved column prefs from before the one Labels column: `labels` takes the
+// place of the first of `tags`/`studies`, and both old ids go. Left to the
+// stale-id filter alone, a saved `tags` was dropped and `labels` re-added as a
+// new default at the far end of the row.
+function migrateSavedCols(saved) {
+  const out = [];
+  for (const id of saved) {
+    const next = (id === 'tags' || id === 'studies') ? 'labels' : id;
+    if (!out.includes(next)) out.push(next);
+  }
+  return out;
 }
 
 let visibleCols = (function() {
   const saved = JSON.parse(localStorage.getItem('exptrack-cols') || 'null');
   const validIds = new Set(ALL_COLUMNS.map(c => c.id));
-  if (!saved) return ALL_COLUMNS.filter(c => c.defaultOn).map(c => c.id);
+  if (!Array.isArray(saved)) return ALL_COLUMNS.filter(c => c.defaultOn).map(c => c.id);
   // Remove stale column ids, merge in new defaults. Param columns are dynamic,
   // so they validate by shape rather than membership in ALL_COLUMNS.
-  const cleaned = saved.filter(id => validIds.has(id) || isParamCol(id));
+  const cleaned = migrateSavedCols(saved).filter(id => validIds.has(id) || isParamCol(id));
   const newDefaults = ALL_COLUMNS.filter(c => c.defaultOn && !cleaned.includes(c.id)).map(c => c.id);
   return newDefaults.length ? [...cleaned, ...newDefaults] : cleaned;
 })();
@@ -404,8 +474,8 @@ const app = {};
 Object.defineProperties(app, {
   currentFilter:   { get() { return currentFilter; },   set(v) { currentFilter = v; } },
   searchQuery:     { get() { return searchQuery; },     set(v) { searchQuery = v; } },
-  tagFilter:       { get() { return tagFilter; },       set(v) { tagFilter = v; } },
-  studyFilter:     { get() { return studyFilter; },     set(v) { studyFilter = v; } },
+  tagFilters:      { get() { return tagFilters; },      set(v) { tagFilters = v; } },
+  studyFilters:    { get() { return studyFilters; },    set(v) { studyFilters = v; } },
   charts:          { get() { return charts; },          set(v) { charts = v; } },
   selectedIds:     { get() { return selectedIds; },     set(v) { selectedIds = v; } },
   pinnedIds:       { get() { return pinnedIds; },       set(v) { pinnedIds = v; } },
@@ -426,23 +496,6 @@ Object.defineProperties(app, {
   colWidths:       { get() { return colWidths; },       set(v) { colWidths = v; } },
 });
 
-// Reset transient state to prevent memory leaks (e.g. stale chart instances,
-// collapsed-group sets that grow unbounded across navigation).
-function resetAppState() {
-  // Destroy any existing chart instances to free canvas/bindigs
-  if (charts && typeof charts === 'object') {
-    for (const key of Object.keys(charts)) {
-      try { if (charts[key] && typeof charts[key].destroy === 'function') charts[key].destroy(); } catch(_) {}
-    }
-  }
-  charts = {};
-  collapsedGroups = new Set();
-  selectedIds = new Set();
-  clickTimer = null;
-  currentDetailId = '';
-  highlightColors = {};
-}
-
 function saveColPrefs() {
   localStorage.setItem('exptrack-cols', JSON.stringify(visibleCols));
   localStorage.setItem('exptrack-col-widths', JSON.stringify(colWidths));
@@ -453,8 +506,83 @@ function getColWidth(colId) {
   return colWidths[colId] || (def ? def.width : 100);
 }
 
+// ── Fitting the table to the list ──────────────────────────────────────────
+// The configured widths are what a column wants; with the labels panel beside
+// the table they summed past the space there was, and the list scrolled
+// sideways to reach Metrics and Started. Each column may give up width down to
+// its minimum, in proportion to how much it has above it; the checkbox, the
+// pin and any width the reader dragged keep theirs. Below every minimum the
+// table scrolls rather than crush a column into unreadable.
+const COL_MIN_WIDTH = {name: 170, labels: 140, status: 72, primary: 80, metrics: 116,
+  started: 92, stage: 60, notes: 60, changes: 60, id: 50};
+const PARAM_COL_MIN_WIDTH = 56;
+let _fitWidths = {};
+// The width the columns were last fitted to: a resize that does not change it
+// does nothing. Re-rendering on every resize event looped in embedded browsers
+// (VS Code's), where a redraw that toggles a scrollbar fires another resize,
+// and the scrollbar flickered.
+let _fitAvailable = -1;
+
+function _tableAvailableWidth() {
+  const wrap = document.querySelector('#welcome-state .table-scroll-wrap');
+  // Floored and a pixel short: a fractional container (959.6px) rounds its
+  // clientWidth up, and a table 0.4px too wide shows a horizontal scrollbar.
+  return wrap ? Math.max(0, Math.floor(wrap.getBoundingClientRect().width) - 1) : 0;
+}
+
+// Pure. cols = [{id, width, min}]; returns {id: width} summing to at most
+// `available` where the minimums allow.
+function fitColWidths(cols, available) {
+  const out = {};
+  cols.forEach(c => { out[c.id] = c.width; });
+  const total = cols.reduce((a, c) => a + c.width, 0);
+  if (!(available > 0) || total <= available) return out;
+  const room = cols.reduce((a, c) => a + Math.max(0, c.width - c.min), 0);
+  if (room <= 0) return out;
+  const take = Math.min(total - available, room);
+  cols.forEach(c => {
+    const r = Math.max(0, c.width - c.min);
+    out[c.id] = Math.max(c.min, Math.floor(c.width - take * r / room));
+  });
+  return out;
+}
+
+// The width a column is drawn at this render: fitted, else its own.
+function renderedColWidth(colId) {
+  return _fitWidths[colId] || getColWidth(colId);
+}
+
+function _colFitSpec(id) {
+  const width = getColWidth(id);
+  const fixed = id === 'cb' || id === 'pin' || colWidths[id];
+  const min = fixed ? width : Math.min(width, isParamCol(id) ? PARAM_COL_MIN_WIDTH : (COL_MIN_WIDTH[id] || width));
+  return {id, width, min};
+}
+
+// Decides which automatic setting columns fit, then the widths of the rest.
+// Returns the columns to draw.
+function _fitTableWidths(colIds) {
+  const available = _tableAvailableWidth();
+  _fitAvailable = available;
+  _hiddenNarrowCols = _autoParamColsOn()
+    ? narrowDroppedCols(colIds.map(_colFitSpec), available, id => isParamCol(id) && !colWidths[id])
+    : new Set();
+  const kept = colIds.filter(id => !_hiddenNarrowCols.has(id));
+  _fitWidths = fitColWidths(kept.map(_colFitSpec), available);
+  return kept;
+}
+
+// A window or panel that changes width refits the columns.
+const _refitTable = debounce(() => {
+  const ws = document.getElementById('welcome-state');
+  if (!ws || ws.offsetParent === null) return;
+  if (_tableAvailableWidth() === _fitAvailable) return;
+  renderExperiments();
+}, 150);
+window.addEventListener('resize', _refitTable);
+
 // ── Empty-column collapsing ─────────────────────────────────────────────────
-// With no tags/studies/stages set, three columns rendered as a wall of "--"
+// With no stages/notes/changes set, columns rendered as a wall of "--"
 // while holding full width — and Name and Metrics, the two that matter, got
 // clipped. Any column with no data anywhere in the current set is rendered at
 // this narrow width instead, handing the space back. The column stays visible
@@ -469,14 +597,14 @@ function getColWidth(colId) {
 // `th.col-empty`), which both fits the longest of them in this width and marks
 // the column as holding nothing.
 const EMPTY_COL_WIDTH = 60;
-// Max tag/study chips drawn in a table cell before collapsing to a `+N` chip.
-const CHIP_CELL_MAX = 3;
-const COLLAPSIBLE_COLS = ['tags', 'studies', 'stage', 'notes', 'changes'];
+// Labels is never left out for being empty: its cell is where a first label
+// is added (`+ label`, on every row), and hiding it on a project with no
+// labels yet removed the only way in.
+const COLLAPSIBLE_COLS = ['stage', 'notes', 'changes'];
 
 function _colHasData(colId, exps) {
   switch (colId) {
-    case 'tags':    return exps.some(e => (e.tags || []).length);
-    case 'studies': return exps.some(e => (e.studies || []).length);
+    case 'labels':  return exps.some(e => (e.tags || []).length || (e.studies || []).length);
     case 'stage':   return exps.some(e => e.stage !== null && e.stage !== undefined);
     case 'notes':   return exps.some(e => e.notes);
     case 'changes': return exps.some(e => Object.keys(e.params || {})
@@ -485,13 +613,42 @@ function _colHasData(colId, exps) {
   }
 }
 
-// Ids to render narrow, given the rows currently on screen.
+// Columns hidden because no run in view has a value for them. They used to
+// render narrow, but a strip of `--` on every row is still clutter (Stage,
+// Notes and Changes on a first project): an empty column is now left
+// out, and the ⚙ Columns panel says so beside its checkbox. Computed by
+// renderTableHeader for the rows in view and read by the row builder, so the
+// header and the cells always agree.
+let _hiddenEmptyCols = new Set();
+function renderedCols() {
+  return visibleCols.filter(c => !_hiddenEmptyCols.has(c) && !_hiddenNarrowCols.has(c));
+}
+
+// Automatic setting columns left out because the list is too narrow for every
+// column's minimum (see fitColWidths). Only the automatic ones: the run name
+// already carries the settings that vary, and a column the reader chose stays.
+let _hiddenNarrowCols = new Set();
+
+// Pure. cols = [{id, min}] in display order; the ids of `droppable` columns to
+// leave out, from the right, until the minimums fit `available`.
+function narrowDroppedCols(cols, available, droppable) {
+  const out = new Set();
+  if (!(available > 0)) return out;
+  let total = cols.reduce((a, c) => a + c.min, 0);
+  for (let i = cols.length - 1; i >= 0 && total > available; i--) {
+    if (!droppable(cols[i].id)) continue;
+    out.add(cols[i].id);
+    total -= cols[i].min;
+  }
+  return out;
+}
+
+// Ids with no data in the current set, given the rows currently on screen.
 function emptyCollapsedCols(exps) {
   const out = new Set();
   if (!exps || !exps.length) return out;
   for (const colId of COLLAPSIBLE_COLS) {
     if (!visibleCols.includes(colId)) continue;
-    if (colWidths[colId]) continue;          // user set this width explicitly
     if (!_colHasData(colId, exps)) out.add(colId);
   }
   return out;
@@ -524,34 +681,53 @@ function midEllipsis(text, max) {
 // `_{2}` rather than two literal underscores before a group: the bundle's
 // helper check (test_dashboard_js_integrity) reads that as a function call.
 const _AUTO_NAME_RE = /^(?:([A-Z][a-z]{2}\d{1,2})_)?(.+?)(?:_{2}(.+))?_{2}([0-9a-f]{8})$/;
-function autoNameParts(name) {
-  const m = _AUTO_NAME_RE.exec(String(name || ''));
-  return m ? {date: m[1] || '', script: m[2], params: m[3] || '', uid: m[4]} : null;
+// The current shape, `{date}_{script}_{params}_{id}` (`12.10.26_train_bs128_199c`),
+// joins everything with single underscores, so the script can only be told
+// from the params by the run's own script stem. The date is any of the
+// `naming.date_style` spellings (12.10.26, Dec10, 1210) or absent.
+const _NEW_NAME_DATE_RE = /^(\d{2}\.\d{2}\.\d{2}|[A-Z][a-z]{2}\d{1,2}|\d{4})_/;
+const _NEW_NAME_UID_RE = /_([0-9a-f]{4,12})$/;
+function autoNameParts(name, script) {
+  const s = String(name || '');
+  const m = _AUTO_NAME_RE.exec(s);
+  if (m) return {date: m[1] || '', script: m[2], params: m[3] || '', uid: m[4]};
+  const stem = pathBase(script || '').replace(/\.[^.]*$/, '').replace(/[^A-Za-z0-9._+=-]+/g, '');
+  const u = _NEW_NAME_UID_RE.exec(s);
+  if (!stem || !u) return null;
+  let rest = s.slice(0, u.index);
+  const d = _NEW_NAME_DATE_RE.exec(rest);
+  if (d) rest = rest.slice(d[0].length);
+  if (rest === stem) return {date: d ? d[1] : '', script: stem, params: '', uid: u[1]};
+  if (!rest.startsWith(stem + '_')) return null;
+  return {date: d ? d[1] : '', script: stem, params: rest.slice(stem.length + 1), uid: u[1]};
 }
 
 // A run's name for a place too small for all of it (a filmstrip card, a
 // Compare chip): an auto name as its params, without the date the run already
 // records — `lr0.001_bs128_wd0.0001` rather than `Oct01_train__lr0.00…`, which
 // was 172 identical-looking cards. A chosen name is returned as written.
-function shortRunLabel(name, isAuto) {
-  const parts = isAuto === false ? null : autoNameParts(name);
+function shortRunLabel(name, isAuto, script) {
+  const parts = isAuto === false ? null : autoNameParts(name, script);
   if (!parts) return String(name || '');
   return parts.params || parts.script;
 }
 
 // The Name cell's text for a run: a user's own name as written; an auto name
 // as its params (plus the script when the table is not grouped by script), the
-// id in a dim suffix. The full name is always the cell's title.
+// id in a dim suffix, and no date (the Started column has it). The full name
+// is always the cell's title.
+//
+// Never cut: the cell wraps instead (`td.name-cell`). Middle-ellipsis turned
+// `12.10.26_train_lr0.01_bs128_199c` into `12.10.26_tr…s128_199c`, and three
+// runs of a sweep read identically because the cut fell on what differed.
+// *budget* is kept for callers; a name is no longer fitted to it.
 function tableNameHtml(e, budget) {
-  const parts = e.name_is_auto ? autoNameParts(e.name) : null;
-  if (!parts) return esc(midEllipsis(e.name, budget));
+  const parts = e.name_is_auto ? autoNameParts(e.name, e.script) : null;
+  if (!parts) return esc(e.name);
   const lead = [];
   if (groupBy !== 'script' || !parts.params) lead.push(parts.script);
   if (parts.params) lead.push(parts.params);
-  const text = lead.join(' · ');
-  // The id renders in the smaller mono face: ~0.8 of a name character each.
-  return esc(midEllipsis(text, Math.max(8, budget - Math.ceil(parts.uid.length * 0.8) - 1)))
-    + ' <span class="name-uid">' + esc(parts.uid) + '</span>';
+  return esc(lead.join(' · ')) + ' <span class="name-uid">' + esc(parts.uid) + '</span>';
 }
 
 // How many characters of a run name actually fit the Name column. This has to
@@ -578,7 +754,9 @@ function toggleColumnSettings() {
     if (col.id === 'cb') continue; // checkbox always visible
     const checked = visibleCols.includes(col.id) ? 'checked' : '';
     const label = col.label || (col.id === 'pin' ? 'Pin' : col.id);
-    html += '<label class="col-setting-item"><input type="checkbox" ' + checked + ' onchange="toggleColumn(\'' + col.id + '\',this.checked)"> ' + label + '</label>';
+    const hidden = _hiddenEmptyCols.has(col.id)
+      ? ' <span class="col-settings-hint" title="No run in view has a value; shown once one does">empty, hidden</span>' : '';
+    html += '<label class="col-setting-item"><input type="checkbox" ' + checked + ' onchange="toggleColumn(\'' + col.id + '\',this.checked)"> ' + label + hidden + '</label>';
   }
   html += '</div>';
 
@@ -610,7 +788,7 @@ function toggleColumnSettings() {
   html += '<div style="border-top:1px solid var(--border);margin-top:8px;padding-top:8px"><button class="col-reset-btn" onclick="resetColumnDefaults()">Reset to defaults</button></div>';
   panel.innerHTML = html;
   panel.style.display = 'block';
-  _dismissOnOutsideClick(panel, '.col-settings-btn');
+  _dismissOnOutsideClick(panel, '#list-more');
 }
 
 // Close `panel` on the next click that lands neither inside it nor on the
@@ -653,10 +831,15 @@ function _colOrderIndex(colId) {
 }
 
 function _sortVisibleCols() {
+  // Ties are only possible between two param columns: they keep the order
+  // paramColCandidates ranks them in (most varied first), so the swept setting
+  // leads and a one-off flag trails; a key it doesn't know sorts after, by name.
+  const rank = new Map(paramColCandidates().map((c, i) => [PARAM_COL_PREFIX + c.key, i]));
+  const r = id => (rank.has(id) ? rank.get(id) : Infinity);
   visibleCols.sort((a, b) => {
     const d = _colOrderIndex(a) - _colOrderIndex(b);
-    // Ties are only possible between two param columns — keep them alphabetical.
-    return d !== 0 ? d : String(a).localeCompare(String(b));
+    if (d !== 0) return d;
+    return (r(a) - r(b)) || String(a).localeCompare(String(b));
   });
 }
 
@@ -685,8 +868,11 @@ function syncAutoParamColumns() {
   const want = paramColCandidates().filter(c => c.varies).slice(0, AUTO_PARAM_COLS_MAX)
     .map(c => PARAM_COL_PREFIX + c.key);
   const next = visibleCols.filter(id => !isParamCol(id)).concat(want);
-  if (next.length === visibleCols.length && next.every(id => visibleCols.includes(id))) return;
-  visibleCols = next;
+  if (!(next.length === visibleCols.length && next.every(id => visibleCols.includes(id)))) {
+    visibleCols = next;
+  }
+  // Re-ranked even when the set is unchanged: a new run can change which of
+  // the shown settings varies most.
   _sortVisibleCols();
 }
 
@@ -712,19 +898,20 @@ function addVaryingParamColumns() {
 function renderTableHeader(exps) {
   const thead = document.getElementById('exp-thead');
   if (!thead) return;
-  // Columns with no data in the current set render narrow (see EMPTY_COL_WIDTH).
-  const rows = exps || (typeof getFilteredExperiments === 'function' ? getFilteredExperiments() : []);
-  const collapsed = emptyCollapsedCols(rows);
+  // Columns with no data in the current set are left out (see renderedCols).
+  const rows = exps || getFilteredExperiments();
+  _hiddenEmptyCols = emptyCollapsedCols(rows);
+  _hiddenNarrowCols = new Set();
+  // Computed before any row is drawn: the Labels cell counts what fits by it,
+  // and the rows draw renderedCols(), which leaves out what did not fit.
+  const cols = _fitTableWidths(renderedCols().filter(id => getColumnDef(id)));
   let html = '<tr>';
-  for (const colId of visibleCols) {
+  for (const colId of cols) {
     const col = getColumnDef(colId);
     if (!col) continue;
-    // Never widen a column by collapsing it — a narrow column stays as it is.
-    const isEmpty = collapsed.has(colId) && getColWidth(colId) > EMPTY_COL_WIDTH;
-    const w = isEmpty ? EMPTY_COL_WIDTH : getColWidth(colId);
-    const emptyCls = isEmpty ? ' col-empty' : '';
-    const emptyTitle = isEmpty
-      ? ' title="' + esc(col.label) + ' — not set on any run in view"' : '';
+    const w = renderedColWidth(colId);
+    const emptyCls = '';
+    const emptyTitle = '';
     const resizer = '<span class="col-resizer" onmousedown="startColResize(event,\'' + escJsAttr(colId) + '\')"></span>';
     if (colId === 'cb') {
       html += '<th class="cb-col" style="width:' + w + 'px"><input type="checkbox" onclick="selectAllVisible()" title="Select all"></th>';
@@ -862,98 +1049,100 @@ function renderHiddenPanel() {
   panel.innerHTML = html;
 }
 
-function renderFilterBar() {
-  const bar = document.getElementById('filter-bar');
-  if (!bar) return;
-  const allTags = new Set();
-  const allStudies = new Set();
-  allExperiments.forEach(e => {
-    (e.tags||[]).forEach(t => allTags.add(t));
-    (e.studies||[]).forEach(g => allStudies.add(g));
-  });
-  if (allTags.size === 0 && allStudies.size === 0) { bar.innerHTML = ''; return; }
-  const hasFilter = tagFilter || studyFilter;
-  let html = '';
-  // Active filter chip
-  if (tagFilter) {
-    html += '<span class="tag-chip active" style="position:relative;padding-right:18px">';
-    html += '<span onclick="tagFilter=\'\';rerender()">#' + esc(tagFilter) + '</span>';
-    html += '<span class="tag-delete-x" style="opacity:1" onclick="event.stopPropagation();tagFilter=\'\';rerender()" title="Clear filter">&times;</span>';
-    html += '</span>';
-  } else if (studyFilter) {
-    html += '<span class="tag-chip active" style="position:relative;padding-right:18px">';
-    html += '<span onclick="studyFilter=\'\';rerender()">' + esc(studyFilter) + '</span>';
-    html += '<span class="tag-delete-x" style="opacity:1" onclick="event.stopPropagation();studyFilter=\'\';rerender()" title="Clear filter">&times;</span>';
-    html += '</span>';
-  }
-  // Searchable dropdown
-  html += '<div class="filter-dropdown-wrap">';
-  html += '<input type="text" class="filter-search-input" id="filter-search-input" placeholder="' + (hasFilter ? 'Change filter...' : 'Filter by tag/study...') + '" oninput="renderFilterDropdown()" onfocus="renderFilterDropdown()" autocomplete="off">';
-  html += '<div class="filter-dropdown-list" id="filter-dropdown-list" style="display:none"></div>';
-  html += '</div>';
-  if (hasFilter) {
-    html += '<span class="tag-chip" style="cursor:pointer" onclick="tagFilter=\'\';studyFilter=\'\';rerender()">&times; Clear</span>';
-  }
-  bar.innerHTML = html;
-  // Close dropdown on outside click
-  const input = document.getElementById('filter-search-input');
-  if (input) {
-    input.addEventListener('blur', () => { setTimeout(() => { const dd = document.getElementById('filter-dropdown-list'); if (dd) dd.style.display = 'none'; }, 150); });
-    input.addEventListener('keydown', (ev) => {
-      const dd = document.getElementById('filter-dropdown-list');
-      if (!dd) return;
-      const items = dd.querySelectorAll('.filter-dropdown-item');
-      let activeIdx = -1;
-      items.forEach((el, i) => { if (el.classList.contains('active')) activeIdx = i; });
-      if (ev.key === 'ArrowDown') { ev.preventDefault(); activeIdx = Math.min(activeIdx + 1, items.length - 1); items.forEach((el, i) => el.classList.toggle('active', i === activeIdx)); }
-      else if (ev.key === 'ArrowUp') { ev.preventDefault(); activeIdx = Math.max(activeIdx - 1, 0); items.forEach((el, i) => el.classList.toggle('active', i === activeIdx)); }
-      else if (ev.key === 'Enter') { ev.preventDefault(); if (activeIdx >= 0 && items[activeIdx]) items[activeIdx].click(); }
-      else if (ev.key === 'Escape') { dd.style.display = 'none'; input.blur(); }
-    });
-  }
+function hasLabelFilter() { return tagFilters.size > 0 || studyFilters.size > 0; }
+
+// Selection persists per project, like the date range, so a reload keeps the
+// view you were in. Writing is held back until the saved choice has been read
+// back, or an early repaint would overwrite it with an empty filter.
+let _labelFiltersRestored = false;
+function _labelFiltersKey() { return 'exptrack-label-filters:' + (_activeProjectId || ''); }
+
+function persistLabelFilters() {
+  if (!_labelFiltersRestored) return;
+  _storageSet(_labelFiltersKey(), JSON.stringify({
+    study: [...studyFilters][0] || '', tags: [...tagFilters]}));
 }
 
-function renderFilterDropdown() {
-  const dd = document.getElementById('filter-dropdown-list');
-  const input = document.getElementById('filter-search-input');
-  if (!dd || !input) return;
-  const q = input.value.trim().toLowerCase();
-  const allTags = new Set();
-  const allStudies = new Set();
+// Names no run carries any more (deleted, renamed elsewhere) are dropped, so a
+// saved filter can never hide every run behind a label that does not exist.
+function restoreLabelFilters() {
+  if (!Array.isArray(allExperiments) || !allExperiments.length) return;
+  let saved = {};
+  try { saved = JSON.parse(_storageGet(_labelFiltersKey()) || '{}') || {}; } catch (e) { saved = {}; }
+  const tags = new Set(), studies = new Set();
   allExperiments.forEach(e => {
-    (e.tags||[]).forEach(t => allTags.add(t));
-    (e.studies||[]).forEach(g => allStudies.add(g));
+    (e.tags || []).forEach(t => tags.add(t));
+    (e.studies || []).forEach(g => studies.add(g));
   });
-  let items = [];
-  for (const t of [...allTags].sort()) {
-    const count = allExperiments.filter(e => (e.tags||[]).includes(t)).length;
-    if (!q || t.toLowerCase().includes(q)) items.push({type: 'tag', name: t, count});
-  }
-  for (const g of [...allStudies].sort()) {
-    const count = allExperiments.filter(e => (e.studies||[]).includes(g)).length;
-    if (!q || g.toLowerCase().includes(q)) items.push({type: 'study', name: g, count});
-  }
-  if (items.length === 0) { dd.innerHTML = '<div style="padding:6px 10px;color:var(--muted);font-size:12px">No matches</div>'; dd.style.display = 'block'; return; }
-  dd.innerHTML = items.map(item =>
-    '<div class="filter-dropdown-item" data-type="' + item.type + '" data-name="' + esc(item.name) + '" onmousedown="event.preventDefault();applyFilterFromDropdown(\'' + item.type + '\',\'' + escJsAttr(item.name) + '\')">' +
-    '<span>' + (item.type === 'tag' ? '<span style="color:var(--muted)">#</span>' : '<span style="color:var(--blue)">\u25CF </span>') + esc(item.name) + '</span>' +
-    '<span style="color:var(--muted);font-size:11px">' + item.count + '</span>' +
-    '</div>'
-  ).join('');
-  dd.style.display = 'block';
+  tagFilters = new Set((Array.isArray(saved.tags) ? saved.tags : []).filter(t => tags.has(t)));
+  studyFilters = new Set(typeof saved.study === 'string' && studies.has(saved.study) ? [saved.study] : []);
+  _labelFiltersRestored = true;
+  if (hasLabelFilter()) rerender();
 }
 
-function applyFilterFromDropdown(type, name) {
-  if (type === 'tag') { tagFilter = name; studyFilter = ''; }
-  else { studyFilter = name; tagFilter = ''; }
+// '' is "All runs".
+function selectStudy(name) {
+  studyFilters = new Set(name ? [name] : []);
   rerender();
 }
+
+// After a merge, rename or removal: keep filters and pins pointing at the label
+// that now exists. `target` '' means it was removed.
+function followLabelRename(kind, source, target) {
+  const set = kind === 'tag' ? tagFilters : studyFilters;
+  if (set.delete(source) && target) set.add(target);
+  // Studies ticked for Compare studies follow too, in their tick order.
+  if (kind === 'study') {
+    const picks = [];
+    studyPicks.forEach(p => {
+      const q = p === source ? target : p;
+      if (q && !picks.includes(q)) picks.push(q);
+    });
+    studyPicks = picks;
+    // The comparison open (or last open) follows as well, so Back to it after
+    // a rename asks for the study that now exists.
+    if (_scState) {
+      const studies = [];
+      _scState.studies.forEach(n => {
+        const q = n === source ? target : n;
+        if (q && !studies.includes(q)) studies.push(q);
+      });
+      const base = _scState.baseline === source ? target : _scState.baseline;
+      _scState = Object.assign({}, _scState,
+        {studies, baseline: studies.includes(base) ? base : (studies[0] || '')});
+    }
+  }
+  const from = kind + ':' + source, to = target ? kind + ':' + target : '';
+  const pins = [];
+  getPinnedLabels().forEach(p => {
+    const q = p === from ? to : p;
+    if (q && !pins.includes(q)) pins.push(q);
+  });
+  setPinnedLabels(pins);
+  followLabelOrder(kind, source, target);
+  persistLabelFilters();
+}
+
+// Add or remove one tag/study from the list's filter. The row chips and the
+// library panel's rows come through here.
+function toggleLabelFilter(kind, name) {
+  if (kind === 'tag') {
+    if (tagFilters.has(name)) tagFilters.delete(name); else tagFilters.add(name);
+    rerender();
+  } else {
+    selectStudy(studyFilters.has(name) ? '' : name);
+  }
+}
+
+function clearLabelFilters() { tagFilters.clear(); studyFilters.clear(); rerender(); }
 
 // `updateFailedCount` belongs here, not only on the load path: the number of
 // failed runs being withheld depends on every other filter in effect, so a
 // search or a date-range change that narrows the set has to move it too.
+// The labels panel and the study header are drawn by renderExperiments().
 function rerender() {
-  renderExperiments(); renderExpList(); renderFilterBar(); updateFailedCount();
+  persistLabelFilters();
+  renderExperiments(); renderExpList(); updateFailedCount();
 }
 
 // ── Auth ────────────────────────────────────────────────────────────────────
@@ -961,6 +1150,45 @@ function rerender() {
 // history or referer. Image URLs still carry the token as a query param
 // because <img> can't set request headers.
 const _TOKEN_KEY = 'exptrack_token';
+
+// ── Toasts ───────────────────────────────────────────────────────────────
+// Every message the dashboard used to raise with alert(): a blocking browser
+// dialog that froze the page, took focus and could not be read alongside the
+// thing it was about. A toast sits in the corner, is announced to screen
+// readers (aria-live), and stays until read: an error until it is dismissed
+// or 12s pass, anything else 5s. *kind* is 'error' | 'ok' | 'info'; left out,
+// a message that reads as a failure is shown as one.
+const _TOAST_ERR_RE = /^(error|failed|could not|cannot|can't|unable|invalid|no )|\b(failed|error)\b/i;
+function toast(msg, kind) {
+  const text = String(msg == null ? '' : msg);
+  const k = kind || (_TOAST_ERR_RE.test(text) ? 'error' : 'info');
+  let host = document.getElementById('toast-host');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'toast-host';
+    host.className = 'toast-host';
+    host.setAttribute('aria-live', 'polite');
+    document.body.appendChild(host);
+  }
+  const el = document.createElement('div');
+  el.className = 'toast toast-' + k;
+  el.setAttribute('role', k === 'error' ? 'alert' : 'status');
+  const body = document.createElement('span');
+  body.className = 'toast-msg';
+  body.textContent = text;
+  const close = document.createElement('button');
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', 'Dismiss');
+  close.textContent = '\u00d7';
+  const dismiss = () => { el.remove(); };
+  close.addEventListener('click', dismiss);
+  el.appendChild(body);
+  el.appendChild(close);
+  host.appendChild(el);
+  while (host.children.length > 4) host.firstChild.remove();
+  setTimeout(dismiss, k === 'error' ? 12000 : 5000);
+  return el;
+}
 
 function _storageGet(k) { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } }
 function _storageSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
@@ -1069,6 +1297,36 @@ function setExportToFolder(checked) {
   _storageSet('exptrack-export-to-folder', checked ? 'true' : 'false');
 }
 
+// Settings → Include in run exports. The sections left out of every readable
+// run export and Copy (core/export_render.EXPORT_SECTIONS); the package list
+// is off until the reader turns it on — it was most of an export's height.
+// Stored as a comma list; ',' means "skip nothing", absent means the default.
+const _EXPORT_SKIP_KEY = 'exptrack-export-skip';
+function exportSkip() {
+  const raw = _storageGet(_EXPORT_SKIP_KEY);
+  if (!raw) return ['packages'];
+  return raw.split(',').filter(Boolean);
+}
+
+// The `&skip=` query for /api/export, or '' when nothing is skipped.
+function exportSkipQuery() {
+  const skip = exportSkip();
+  return skip.length ? '&skip=' + encodeURIComponent(skip.join(',')) : '';
+}
+
+function setExportSection(el) {
+  const section = el.dataset.section;
+  const skip = exportSkip().filter(s => s !== section);
+  if (!el.checked) skip.push(section);
+  _storageSet(_EXPORT_SKIP_KEY, skip.join(',') || ',');
+}
+
+function _syncExportSections() {
+  const skip = exportSkip();
+  document.querySelectorAll('#settings-export-sections input[data-section]')
+    .forEach(el => { el.checked = !skip.includes(el.dataset.section); });
+}
+
 // Word-level diff spotlighting (default on). Persisted so the renderer
 // (_wordDiffEnabled in highlight.py) picks it up; re-render the open detail
 // view so the change is immediate rather than waiting for the next refresh.
@@ -1083,6 +1341,7 @@ function setWordDiff(checked) {
   if (el) el.checked = _storageGet('exptrack-export-to-folder') === 'true';
   const wd = document.getElementById('settings-word-diff');
   if (wd) wd.checked = _storageGet('exptrack-word-diff') !== 'false';
+  _syncExportSections();
 }
 
 // Rewrite one query param in this tab's address without reloading. An empty
@@ -1217,11 +1476,10 @@ function _retryApiError() {
     if (btn) { btn.disabled = false; btn.textContent = 'Retry'; }
   };
   Promise.resolve()
-    .then(() => (typeof loadStats === 'function' ? loadStats() : null))
-    .then(() => (typeof loadExperiments === 'function' ? loadExperiments() : null))
+    .then(() => loadStats())
+    .then(() => loadExperiments())
     .then(() => {
-      if (typeof currentDetailId !== 'undefined' && currentDetailId &&
-          typeof refreshDetail === 'function') return refreshDetail(currentDetailId);
+      if (typeof currentDetailId !== 'undefined' && currentDetailId) return refreshDetail(currentDetailId);
       return null;
     })
     .catch(() => {})
@@ -1504,7 +1762,7 @@ function _showLoginOverlay(force) {
         // The request that 401'd returned empty and nothing retries it, so the
         // view behind the dialog is whatever half-rendered before the token
         // went stale. Reload it rather than leave a blank page logged in.
-        if (typeof loadExperiments === 'function') loadExperiments();
+        loadExperiments();
       } else {
         err.textContent = 'Invalid token. Check the URL printed by the running exptrack ui.';
         _storageDel(_TOKEN_KEY);
@@ -1515,147 +1773,6 @@ function _showLoginOverlay(force) {
   }
   btn.onclick = submit;
   input.onkeydown = (e) => { if (e.key === 'Enter') submit(); };
-}
-
-function logout() {
-  _storageDel(_TOKEN_KEY);
-  _authToken = '';
-  location.reload();
-}
-
-async function deleteTagGlobal(tag) {
-  const count = allExperiments.filter(e => (e.tags||[]).includes(tag)).length;
-  if (!confirm('Remove #' + tag + ' from ' + count + ' experiment(s)? This cannot be undone.')) return;
-  const res = await postApi('/api/delete-tag-global', {tag});
-  if (res.ok) {
-    if (tagFilter === tag) tagFilter = '';
-    await loadAllTags();
-    await loadExperiments();
-    loadTodos(); loadCommands();
-    renderManagePanel();
-  }
-}
-
-function toggleManageDrawer() {
-  const drawer = document.getElementById('manage-drawer');
-  const overlay = document.getElementById('manage-overlay');
-  if (!drawer) return;
-  const isOpen = drawer.classList.contains('visible');
-  if (isOpen) {
-    closeManageDrawer();
-  } else {
-    drawer.classList.add('visible');
-    overlay.classList.add('visible');
-    renderManagePanel();
-  }
-}
-
-function closeManageDrawer() {
-  const drawer = document.getElementById('manage-drawer');
-  const overlay = document.getElementById('manage-overlay');
-  if (drawer) drawer.classList.remove('visible');
-  if (overlay) overlay.classList.remove('visible');
-}
-
-function renderManagePanel() {
-  const panel = document.getElementById('manage-drawer-body');
-  if (!panel) return;
-  let html = '';
-
-  // Tags section
-  html += '<div class="manage-section"><h4>Tags</h4>';
-  if (!allKnownTags.length) {
-    html += '<div style="color:var(--muted);font-size:12px;padding:4px 0">No tags yet.</div>';
-  } else {
-    for (const t of allKnownTags) {
-      html += '<div class="tag-manager-row">'
-        + '<span class="tm-name-edit" ondblclick="startEditGlobalTag(this,\'' + escJsAttr(t.name) + '\')">#' + esc(t.name) + ' <span class="tm-count">(' + t.count + ')</span></span>'
-        + '<span class="tm-delete" onclick="deleteTagGlobal(\'' + escJsAttr(t.name) + '\')" title="Remove from all experiments">&times;</span>'
-        + '</div>';
-    }
-  }
-  html += '</div>';
-
-  // Studies section
-  html += '<div class="manage-section"><h4>Studies</h4>';
-  if (!allKnownStudies.length) {
-    html += '<div style="color:var(--muted);font-size:12px;padding:4px 0">No studies yet.</div>';
-  } else {
-    for (const g of allKnownStudies) {
-      html += '<div class="tag-manager-row">'
-        + '<span class="tm-name-edit" ondblclick="startEditGlobalStudy(this,\'' + escJsAttr(g.name) + '\')">' + esc(g.name) + ' <span class="tm-count">(' + g.count + ')</span></span>'
-        + '<span class="tm-delete" onclick="deleteStudyGlobal(\'' + escJsAttr(g.name) + '\')" title="Remove from all experiments">&times;</span>'
-        + '</div>';
-    }
-  }
-  if (selectedIds.size > 0) {
-    html += '<div class="study-create-form" style="margin-top:8px">';
-    html += '<input type="text" id="new-study-name" placeholder="New study for ' + selectedIds.size + ' selected...">';
-    html += '<button onclick="createStudyFromPanel()">Create</button>';
-    html += '</div>';
-  }
-  html += '</div>';
-  panel.innerHTML = html;
-}
-
-async function startEditGlobalTag(el, oldName) {
-  const input = document.createElement('input');
-  input.type = 'text'; input.className = 'name-edit-input';
-  input.value = oldName; input.style.cssText = 'width:120px;font-size:12px;padding:2px 4px';
-  el.innerHTML = ''; el.appendChild(input); input.focus(); input.select();
-  let saved = false;
-  async function doSave() {
-    if (saved) return; saved = true;
-    const newName = input.value.trim();
-    if (newName && newName !== oldName) {
-      // Rename tag across all experiments and config (todos/commands)
-      for (const e of allExperiments) {
-        if ((e.tags||[]).includes(oldName)) {
-          await postApi('/api/experiment/' + e.id + '/edit-tag', {old_tag: oldName, new_tag: newName});
-        }
-      }
-      await postApi('/api/propagate-tag-rename', {old_tag: oldName, new_tag: newName});
-      await loadAllTags(); await loadExperiments();
-      loadTodos(); loadCommands();
-    }
-    renderManagePanel();
-  }
-  input.addEventListener('blur', doSave);
-  input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
-    if (ev.key === 'Escape') { saved = true; renderManagePanel(); }
-  });
-}
-
-async function startEditGlobalStudy(el, oldName) {
-  const input = document.createElement('input');
-  input.type = 'text'; input.className = 'name-edit-input';
-  input.value = oldName; input.style.cssText = 'width:120px;font-size:12px;padding:2px 4px';
-  el.innerHTML = ''; el.appendChild(input); input.focus(); input.select();
-  let saved = false;
-  async function doSave() {
-    if (saved) return; saved = true;
-    const newName = input.value.trim();
-    if (newName && newName !== oldName) {
-      // Rename study across all experiments and config (todos/commands)
-      for (const e of allExperiments) {
-        if ((e.studies||[]).includes(oldName)) {
-          await postApi('/api/experiment/' + e.id + '/study', {study: newName});
-          await postApi('/api/experiment/' + e.id + '/delete-study', {study: oldName});
-        }
-      }
-      await postApi('/api/propagate-study-rename', {old_study: oldName, new_study: newName});
-      if (studyFilter === oldName) studyFilter = newName;
-      await loadAllStudies(); await loadExperiments();
-      loadTodos(); loadCommands();
-    }
-    renderManagePanel();
-  }
-  input.addEventListener('blur', doSave);
-  input.addEventListener('keydown', (ev) => {
-    if (ev.key === 'Enter') { ev.preventDefault(); input.blur(); }
-    if (ev.key === 'Escape') { saved = true; renderManagePanel(); }
-  });
 }
 
 function fmtDur(s) {
@@ -1762,15 +1879,127 @@ function groupLabelHtml(modeId, key, items) {
   return esc(mode.labelOf ? mode.labelOf(key, items) : key);
 }
 
+// A date range is '', 'today', 'yesterday', '7d', '30d' or
+// 'custom:YYYY-MM-DD:YYYY-MM-DD' (inclusive, whole days in the display zone —
+// the same days the Day grouping and "Today" use). A reversed custom range is
+// read the right way round; one that doesn't parse filters nothing.
+function _rangeKey(r) {
+  return String(r || '').startsWith('custom:') ? 'custom' : String(r || '');
+}
+
+function _parseCustomRange(r) {
+  const m = /^custom:(\d{4}-\d{2}-\d{2}):(\d{4}-\d{2}-\d{2})$/.exec(String(r || ''));
+  if (!m) return null;
+  return m[1] <= m[2] ? [m[1], m[2]] : [m[2], m[1]];
+}
+
+function inDateRange(createdAt, range, now) {
+  if (!range) return true;
+  now = now || new Date();
+  if (range === '7d' || range === '30d') {
+    const d = expDate(createdAt);
+    const days = range === '7d' ? 7 : 30;
+    return !!d && !isNaN(d) && d.getTime() >= now.getTime() - days * 86400 * 1000;
+  }
+  const key = dayKeyOf(createdAt);
+  if (range === 'today') return key === dayKeyOf(now.toISOString());
+  if (range === 'yesterday') return key === dayKeyOf(new Date(now.getTime() - 86400 * 1000).toISOString());
+  if (range.startsWith('custom:')) {
+    const span = _parseCustomRange(range);
+    return !span || (!!key && key >= span[0] && key <= span[1]);
+  }
+  return true;
+}
+
+// `Nov 9 – Nov 13`, with years only when the range is not within this year.
+function customRangeLabel(range) {
+  const span = _parseCustomRange(range);
+  if (!span) return 'Custom…';
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const sameYear = span[0].slice(0, 4) === span[1].slice(0, 4)
+    && span[0].slice(0, 4) === String(new Date().getFullYear());
+  const fmt = k => months[Number(k.slice(5, 7)) - 1] + ' ' + Number(k.slice(8, 10))
+    + (sameYear ? '' : ', ' + k.slice(0, 4));
+  return span[0] === span[1] ? fmt(span[0]) : fmt(span[0]) + ' – ' + fmt(span[1]);
+}
+
+function _syncRangeButtons() {
+  const key = _rangeKey(dateRange);
+  document.querySelectorAll('#group-bar [data-range], #sidebar-range-chips [data-range]').forEach(b => {
+    const on = b.getAttribute('data-range') === key;
+    b.classList.toggle('active', on);
+    if (b.getAttribute('data-range') === 'custom') {
+      b.textContent = on ? customRangeLabel(dateRange) : 'Custom…';
+    }
+  });
+}
+
 function setDateRange(r) {
   dateRange = r;
   localStorage.setItem('exptrack-date-range', r);
   // Both surfaces carry the control now (group bar and sidebar rail), so both
   // have to show which range is on.
-  document.querySelectorAll('#group-bar [data-range], #sidebar-range-chips [data-range]')
-    .forEach(b => b.classList.toggle('active', b.getAttribute('data-range') === r));
+  _syncRangeButtons();
   rerender();
+  _loadBackTo(r);
 }
+
+// A range that starts before the oldest run loaded so far would quietly show
+// part of itself; fetch older pages until the list reaches its first day.
+async function _loadBackTo(r) {
+  const span = _parseCustomRange(r);
+  if (!span) return;
+  let guard = 0;
+  while (expHasMore && guard++ < 100) {
+    const oldest = allExperiments.length ? dayKeyOf(allExperiments[allExperiments.length - 1].created_at) : '';
+    if (oldest && oldest < span[0]) break;
+    await loadMoreExperiments();
+  }
+}
+
+// Custom… opens two date fields beside the button that was clicked.
+function openCustomRange(btn) {
+  closeCustomRange();
+  const span = _parseCustomRange(dateRange);
+  const today = dayKeyOf(new Date().toISOString());
+  const pop = document.createElement('div');
+  pop.id = 'custom-range-pop';
+  pop.className = 'custom-range-pop';
+  pop.innerHTML = '<label>From <input type="date" id="custom-range-from" value="' + (span ? span[0] : today) + '"></label>'
+    + '<label>To <input type="date" id="custom-range-to" value="' + (span ? span[1] : today) + '"></label>'
+    + '<div class="custom-range-actions"><button class="action-btn" onclick="closeCustomRange()">Cancel</button>'
+    + '<button class="action-btn primary" onclick="applyCustomRange()">Show these days</button></div>';
+  document.body.appendChild(pop);
+  const r = btn.getBoundingClientRect();
+  pop.style.top = (window.scrollY + r.bottom + 4) + 'px';
+  pop.style.left = Math.max(8, Math.min(window.scrollX + r.left, window.innerWidth - pop.offsetWidth - 8)) + 'px';
+  const from = document.getElementById('custom-range-from');
+  if (from) from.focus();
+  pop.addEventListener('keydown', e => {
+    if (e.key === 'Escape') closeCustomRange();
+    if (e.key === 'Enter') applyCustomRange();
+  });
+}
+
+function applyCustomRange() {
+  const from = (document.getElementById('custom-range-from') || {}).value;
+  const to = (document.getElementById('custom-range-to') || {}).value || from;
+  closeCustomRange();
+  if (!from) return;
+  setDateRange('custom:' + from + ':' + to);
+}
+
+function closeCustomRange() {
+  const pop = document.getElementById('custom-range-pop');
+  if (pop) pop.remove();
+}
+
+document.addEventListener('click', function (e) {
+  const pop = document.getElementById('custom-range-pop');
+  if (pop && !pop.contains(e.target) && !(e.target.closest && e.target.closest('[data-range="custom"]'))) {
+    closeCustomRange();
+  }
+});
 
 function setAutoNamedOnly(on) {
   autoNamedOnly = !!on;
@@ -1804,7 +2033,7 @@ function setMetricSort(key) {
   }
   const sel = document.getElementById('metric-sort-select');
   if (sel) sel.value = key;
-  if (typeof updateSortHeaders === 'function') updateSortHeaders();
+  updateSortHeaders();
   rerender();
 }
 
@@ -1863,8 +2092,7 @@ function updateFailedCount() {
 
 // Reflect persisted date-range / needs-naming state in the controls on boot.
 function syncFilterControls() {
-  document.querySelectorAll('#group-bar [data-range]').forEach(b =>
-    b.classList.toggle('active', b.getAttribute('data-range') === dateRange));
+  _syncRangeButtons();
   // The markup's first <option> is not the default, so reflect the real state.
   const gs = document.getElementById('group-by-select');
   if (gs && gs.value !== groupBy) gs.value = groupBy;
@@ -1883,6 +2111,13 @@ function updateAutoNamedCount() {
   const n = (allExperiments || []).filter(e => e.name_is_auto).length;
   el.textContent = n > 0 ? '(' + n + ')' : '';
   el.style.display = n > 0 ? '' : 'none';
+  // Generated names are the normal state, not a backlog: until the user has
+  // named at least one run, "Needs naming (13)" was the first thing a new
+  // project said, about something nobody had asked to do. The filter appears
+  // once naming runs is something this project does (or while it is on).
+  const named = (allExperiments || []).some(e => !e.name_is_auto);
+  const label = el.closest('label');
+  if (label) label.style.display = (named || autoNamedOnly) ? '' : 'none';
 }
 
 function fmtTimeAgo(iso) {
@@ -1995,9 +2230,9 @@ async function saveMetricSettings() {
         ? 'Saved — storing 1 of every ' + res.metric_keep_every + ' metric points.'
         : 'Metric settings saved!');
     } else {
-      alert(res.error || 'Failed to save');
+      toast(res.error || 'Failed to save');
     }
-  } catch(e) { alert('Failed to save settings'); }
+  } catch(e) { toast('Failed to save settings'); }
 }
 
 async function loadCaptureSettings() {
@@ -2022,14 +2257,15 @@ async function saveCaptureSettings() {
       if (mbEl) mbEl.value = res.var_fingerprint_max_mb;
       owlSay('Capture settings saved! (restart the notebook kernel to apply)');
     } else {
-      alert(res.error || 'Failed to save');
+      toast(res.error || 'Failed to save');
     }
-  } catch(e) { alert('Failed to save settings'); }
+  } catch(e) { toast('Failed to save settings'); }
 }
 
 async function loadAllTags() {
   try {
     const data = await api('/api/all-tags');
+    if (!data) return;   // keep the library we have; api() has said why
     allKnownTags = data.tags || [];
   } catch(e) { allKnownTags = []; }
 }
@@ -2037,7 +2273,9 @@ async function loadAllTags() {
 async function loadAllStudies() {
   try {
     const data = await api('/api/all-studies');
+    if (!data) return;
     allKnownStudies = data.studies || [];
+    allKnownStudiesLoaded = true;
   } catch(e) { allKnownStudies = []; }
 }
 
@@ -2051,7 +2289,7 @@ function toggleHelp() {
 function toggleSettingsPanel() {
   const panel = document.getElementById('settings-panel');
   const isOpen = panel.classList.toggle('visible');
-  if (isOpen) loadStorageInfo();
+  if (isOpen) { loadStorageInfo(); loadNamingSettings(); }
 }
 
 // Close settings when clicking outside
@@ -2059,6 +2297,9 @@ document.addEventListener('click', function(e) {
   const panel = document.getElementById('settings-panel');
   if (!panel) return;
   const wrap = panel.closest('.settings-wrap');
+  // A control that re-renders its section (Run names) is detached by the time
+  // this runs, so `contains` says "outside" — that click was inside the panel.
+  if (!e.target.isConnected) return;
   if (panel.classList.contains('visible') && !wrap.contains(e.target)) {
     panel.classList.remove('visible');
   }
@@ -2188,10 +2429,17 @@ function fitModalImages(imgs, availW, availH) {
   }
 }
 
-function fmtBytes(b) {
-  if (b < 1024) return b + ' B';
-  if (b < 1024*1024) return (b/1024).toFixed(1) + ' KB';
-  return (b/(1024*1024)).toFixed(1) + ' MB';
+function fmtBytes(n) {
+  if (!n) return '0 B';
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
+  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+}
+
+function truncate(s, n) {
+  s = String(s ?? '');
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
 }
 
 // Row counts alone never told you what was actually taking the space. The
@@ -2378,12 +2626,12 @@ async function openPruneMetrics() {
     '500');
   if (raw === null) return;
   const maxPoints = parseInt(raw, 10);
-  if (!maxPoints || maxPoints < 2) { alert('Enter a number of 2 or more.'); return; }
+  if (!maxPoints || maxPoints < 2) { toast('Enter a number of 2 or more.'); return; }
 
   try {
     const pre = await postApi('/api/prune-metrics',
                               {max_points: maxPoints, dry_run: true});
-    if (!pre || pre.error) { alert('Error: ' + ((pre && pre.error) || 'failed')); return; }
+    if (!pre || pre.error) { toast('Error: ' + ((pre && pre.error) || 'failed')); return; }
     if (!pre.points) {
       owlSay('Nothing to prune — every series is already at or under ' + maxPoints + ' points');
       return;
@@ -2397,12 +2645,12 @@ async function openPruneMetrics() {
     // fresh selection that would also take points logged while it was open.
     const res = await postApi('/api/prune-metrics',
                               {max_points: maxPoints, preview_token: pre.preview_token});
-    if (!res || res.error) { alert('Error: ' + ((res && res.error) || 'failed')); return; }
+    if (!res || res.error) { toast('Error: ' + ((res && res.error) || 'failed')); return; }
     owlSay('Pruned ' + res.deleted.toLocaleString() + ' points (~' +
            fmtBytes(res.freed) + '). Use Vacuum to return the space to disk.');
     if (currentDetailId) refreshDetail(currentDetailId);
   } catch(e) {
-    alert('Failed: ' + e.message);
+    toast('Failed: ' + e.message);
   } finally {
     loadStorageInfo();
   }
@@ -2415,7 +2663,7 @@ async function openPruneMetrics() {
 async function settingsCleanDb() {
   try {
     const res = await postApi('/api/clean-db');
-    if (res.error) { alert('Error: ' + res.error); return; }
+    if (res.error) { toast('Error: ' + res.error); return; }
     if (res.removed > 0) loadExperiments();
     const rowMsg = res.removed === 0 ? 'Database is clean — no orphans!'
                                      : 'Removed ' + res.removed + ' orphaned row(s)';
@@ -2432,7 +2680,7 @@ async function settingsCleanDb() {
       delete_files: true,
       paths: orphans.map(o => o.path),
     });
-    if (res2.error) { alert('Error: ' + res2.error); return; }
+    if (res2.error) { toast('Error: ' + res2.error); return; }
     let msg = 'Moved ' + ((res2.details && res2.details.output_paths) || 0) +
               ' orphaned path(s) to the Trash';
     if (res2.skipped_unconfirmed) {
@@ -2440,7 +2688,7 @@ async function settingsCleanDb() {
     }
     owlSay(msg);
   } catch(e) {
-    alert('Failed: ' + e.message);
+    toast('Failed: ' + e.message);
   } finally {
     loadStorageInfo();
   }
@@ -2474,7 +2722,7 @@ async function settingsExportAll(fmt) {
   const ext = {markdown: '.md', html: '.html', csv: '.csv', json: '.json'}[fmt] || '.txt';
   const mime = {html: 'text/html', json: 'application/json', csv: 'text/csv'}[fmt] || 'text/markdown';
   owlSay('Exporting every run…');
-  const d = await postApi('/api/bulk-export', {all: true, format: fmt});
+  const d = await postApi('/api/bulk-export', {all: true, format: fmt, skip: exportSkip()});
   if (!d || d.error) { owlSay('Export failed' + (d && d.error ? ': ' + d.error : '.')); return; }
   const text = fmt === 'json' ? JSON.stringify(d, null, 2) : (d.content || '');
   const stamp = new Date().toISOString().slice(0, 10);
@@ -2491,7 +2739,7 @@ async function openPrintableReport(scope) {
   if (w) w.document.write('<p style="font-family:sans-serif;padding:24px">Building the report…</p>');
   // patch: false, as every Copy does: a report is for reading, and the raw
   // +/- patch repeats the before/after table above it (Export .patch has it).
-  const d = await postApi('/api/bulk-export', Object.assign({format: 'html', patch: false}, scope));
+  const d = await postApi('/api/bulk-export', Object.assign({format: 'html', patch: false, skip: exportSkip()}, scope));
   if (!d || d.error || !d.content) {
     if (w) w.close();
     owlSay('Could not build the report' + (d && d.error ? ': ' + d.error : '.'));
@@ -2533,10 +2781,10 @@ async function downloadBackup(name) {
 async function settingsVacuumDb() {
   try {
     const res = await postApi('/api/vacuum-db');
-    if (!res.ok) { alert('Error: ' + (res.error || 'vacuum failed')); return; }
+    if (!res.ok) { toast('Error: ' + (res.error || 'vacuum failed')); return; }
     owlSay('Database vacuumed — WAL cleared!');
     loadStorageInfo();
-  } catch(e) { alert('Failed: ' + e.message); }
+  } catch(e) { toast('Failed: ' + e.message); }
 }
 
 async function settingsResetDb() {
@@ -2544,11 +2792,11 @@ async function settingsResetDb() {
   if (!confirm('Are you really sure? This will permanently erase everything.')) return;
   try {
     const res = await postApi('/api/reset-db');
-    if (!res.ok) { alert('Error: ' + (res.error || 'reset failed')); return; }
+    if (!res.ok) { toast('Error: ' + (res.error || 'reset failed')); return; }
     owlSay('Database reset — ' + res.deleted_experiments + ' experiment(s) removed');
     loadExperiments();
     loadStorageInfo();
     showWelcome();
-  } catch(e) { alert('Failed: ' + e.message); }
+  } catch(e) { toast('Failed: ' + e.message); }
 }
 

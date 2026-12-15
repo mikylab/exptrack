@@ -160,9 +160,10 @@ breaking it caused a real problem before.
 - **Bump `_SCHEMA_VERSION` on any database change.** New table, column, index, or
   migration — bump it by 1 in `core/db.py`, or existing databases never run the
   migration. `docs/design/schema.md` explains the migration mechanics.
-- **Edit the real `.js`/`.css` files, not the `.py` shims.** Dashboard code lives
-  in `exptrack/dashboard/static/{js,css}/`. The `static_parts/*.py` files are
-  ~3-line loaders — never put logic there.
+- **A new dashboard `.js`/`.css` file goes in `_JS_ORDER`/`_CSS_ORDER`.** Dashboard
+  code lives in `exptrack/dashboard/static/{js,css}/`; `dashboard/static.py`
+  bundles it in that order, and `tests/test_dashboard_static.py` fails on an
+  unlisted file.
 - **Escape user values in inline HTML handlers with `escJsAttr`**, not `esc`.
   Plain `esc` there is a stored-XSS hole. A test enforces this, but know the
   rule so you don't fight the test.

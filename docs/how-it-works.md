@@ -37,9 +37,18 @@ needs no `tensorboard`/`protobuf` dependency — and it only captures values
 logged *after* the patch installs, with nothing read retroactively from old
 event files. Disable with `auto_capture.tensorboard: false`.
 
-This is the only *automatic* path for metrics; a loop that merely `print()`s a
-loss has no library call to intercept and still needs an explicit
-`log_metric()`.
+### Metrics from printed lines
+
+A loop that only `print()`s its numbers has no library call to intercept, so
+`exptrack run` reads them from the script's output when it ends. A line like
+`epoch 4 loss=0.08 val_acc=0.96` (`key=value` or `key: value`) records `loss`
+and `val_acc`, with the epoch as the step. Progress bars count once, the script
+echoing its own settings is skipped, and a config printed before the loop
+(`hidden_dim: 256`) or a value that never changes is not taken for a metric. A
+metric the script logged itself is never added to, a crashed or stopped run
+keeps its partial curve, and a long log is thinned to 1000 points a metric. The
+run's end says which metrics it took. Disable with
+`auto_capture.stdout_metrics: false`.
 
 ### Inputs: dataset fingerprinting
 

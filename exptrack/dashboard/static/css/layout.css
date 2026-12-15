@@ -95,6 +95,10 @@
   #sidebar-version { padding: 6px 12px; font-size: var(--text-xs); color: var(--text-3); text-align: center; }
   #main-content {
     flex: 1; overflow-y: auto; overflow-x: hidden; min-width: 0;
+    /* The scrollbar's space is kept whether or not one shows, so the list's
+       width (which the table's columns are fitted to) never changes with
+       how tall the list is. */
+    scrollbar-gutter: stable;
     padding: 16px 24px;
     container-type: inline-size; container-name: main;
   }

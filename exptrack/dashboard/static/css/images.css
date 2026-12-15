@@ -68,28 +68,6 @@
     margin-top: 8px; font-size: 12px; color: var(--status-warning);
   }
   .scan-suggest-chip:hover .scan-suggest-why { color: var(--accent); }
-  .study-chip { background: rgba(44,90,160,0.1); color: var(--blue); }
-  .filter-dropdown-wrap { display: inline-block; position: relative; }
-  .filter-search-input {
-    font-family: inherit; font-size: 13px; border: 1px solid var(--border);
-    padding: 6px 12px; border-radius: 4px; background: var(--card-bg); color: var(--fg);
-    width: 220px; transition: border-color 0.15s;
-  }
-  .filter-search-input:focus { outline: none; border-color: var(--blue); }
-  .filter-dropdown-list {
-    position: absolute; top: 100%; left: 0; z-index: 50;
-    background: var(--card-bg); border: 1px solid var(--border); border-radius: 4px;
-    max-height: 240px; overflow-y: auto; min-width: 220px; box-shadow: 0 4px 12px rgba(0,0,0,0.15);
-  }
-  .filter-dropdown-item {
-    padding: 6px 12px; cursor: pointer; font-size: 13px; display: flex; justify-content: space-between; align-items: center;
-  }
-  .filter-dropdown-item:hover, .filter-dropdown-item.active { background: var(--code-bg); color: var(--blue); }
-  .manage-section { margin-bottom: 12px; }
-  .manage-section h4 { font-size: 13px; margin-bottom: 6px; }
-  .tm-name-edit { cursor: pointer; }
-  .tm-name-edit:hover { color: var(--blue); }
-
   /* New experiment modal */
   .new-exp-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; background: rgba(0,0,0,0.5); z-index: 10000; display: flex; align-items: center; justify-content: center; }
   .new-exp-dialog { background: var(--card-bg); border: 1px solid var(--border); border-radius: 6px; width: 520px; max-width: 95vw; max-height: 85vh; display: flex; flex-direction: column; }

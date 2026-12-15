@@ -1,17 +1,44 @@
 
   .exp-card { padding: 10px 12px; border-radius: var(--radius-sm); cursor: pointer; margin-bottom: var(--space-1); border: 1px solid transparent; }
   .exp-card:hover { background: var(--code-bg); }
-  .exp-card.active { background: var(--accent-soft); border-color: var(--blue); }
+  /* The open run. An inset ring, not a border or fill alone: a study highlight
+     sets both inline, and an inline style beats any class. */
+  .exp-card.active { background: var(--accent-soft); border-color: var(--blue); box-shadow: inset 0 0 0 2px var(--blue); }
+  .exp-card.active .exp-card-name { font-weight: 600; }
+  .exp-card-pin-note { font-size: var(--text-xs); color: var(--muted); margin: 2px 4px; }
+  /* "Compare with the open run" — only while hovering or tabbing to a card, so
+     the list stays as quiet as it was. */
+  /* Laid over the card's bottom corner — over the short date line, never the
+     name, whose end is what tells runs apart. In the name row it took ~55px of
+     name width on every card whenever a run was open. Opacity, not visibility,
+     so it stays in the tab order. */
+  .exp-card { position: relative; }
+  .exp-card-cmp {
+    position: absolute; bottom: 8px; right: 8px; font-size: var(--text-xs); padding: 1px 6px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--card-bg); color: var(--blue); cursor: pointer; opacity: 0;
+  }
+  .exp-card:hover .exp-card-cmp, .exp-card:focus-within .exp-card-cmp { opacity: 1; }
+  .exp-card-cmp:hover { border-color: var(--blue); }
+  .exp-card-cmp:focus-visible { opacity: 1; outline: 2px solid var(--blue); outline-offset: 1px; }
+  @media (hover: none) { .exp-card-cmp { opacity: 1; } }
   .exp-card-row1 { display: flex; align-items: center; gap: 6px; }
   .status-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
   .status-dot.status-done { background: var(--green); }
   .status-dot.status-failed { background: var(--red); }
   .status-dot.status-running { background: var(--yellow); }
-  .exp-card-name { flex: 1; min-width: 0; font-size: 14px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* Two lines, broken after the `_` between a name's parts (<wbr>): the part
+     that tells runs apart is at the end, which one ellipsized line cut first. */
+  .exp-card-name {
+    flex: 1; min-width: 0; font-size: 14px; font-weight: 500; line-height: 1.3;
+    overflow: hidden; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  }
+  .exp-card-row1 .status-dot { align-self: flex-start; margin-top: 6px; }
   .exp-card-meta { font-size: 12px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .exp-card-tags { font-size: var(--text-xs); color: var(--muted); margin-top: 2px; }
   .exp-card-tags .tag { font-size: 12px; padding: 2px 6px; margin-left: 0; margin-right: 3px; }
-  .exp-card-cb { margin-right: 4px; cursor: pointer; }
+  .exp-card-cb { margin-right: 4px; cursor: pointer; accent-color: var(--blue); width: 15px; height: 15px; }
   .sidebar-study-header {
     display: flex; align-items: center; gap: 6px;
     padding: 6px 10px; margin: 4px 0 2px;
@@ -49,9 +76,17 @@
   .sidebar-actions-bar button.export-btn:hover { background: var(--border); }
   .sidebar-actions-bar button.danger { background: var(--card-bg); border: 1px solid var(--red); color: var(--red); }
   .sidebar-actions-bar button.danger:hover { background: var(--red); color: #fff; }
-  .sidebar-actions-bar .action-count { font-size: 11px; color: var(--muted); text-align: center; }
+  .sidebar-actions-bar .action-count { font-size: 11px; color: var(--muted); }
+  .sab-head { display: flex; align-items: center; justify-content: space-between; }
+  .sidebar-actions-bar button.sab-clear, .sidebar-actions-bar button.sab-more {
+    width: auto; background: none; color: var(--muted); padding: 2px 4px; font-size: var(--text-xs);
+  }
+  .sidebar-actions-bar button.sab-clear:hover, .sidebar-actions-bar button.sab-more:hover { color: var(--fg); }
+  .sidebar-actions-bar button.sab-more { align-self: flex-start; }
+  .sab-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
+  .sab-grid > span { display: block; }
+  .sab-grid button { padding: 4px 6px; font-size: 12px; }
   .stats { margin-bottom: 14px; }
-  .stats-label { font-size: 11px; text-transform: uppercase; letter-spacing: 1px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
   .stats-row { display: grid; gap: 8px; margin-bottom: 8px; }
   .stats-row.runs { grid-template-columns: repeat(4, 1fr); }
   .stats-row.additional { grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); }

@@ -2,6 +2,7 @@
 exptrack/__main__.py
 
 Enables:  python -m exptrack script.py --lr 0.01 --bs 32
+          python -m exptrack <command> ...   (same as `exptrack <command>`)
 
 This wraps any script with full experiment tracking — zero changes to the
 script itself. Works by:
@@ -16,6 +17,7 @@ The script sees sys.argv exactly as if it were called directly.
 """
 import os
 import runpy
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -151,6 +153,8 @@ def main(resume=None):
                 out_dir = Path(out_dir)
                 out_dir.mkdir(parents=True, exist_ok=True)
             log_mode = "a" if resume else "w"
+            if resume:
+                _mark_session_start(exp, out_dir)
             stdout_log = open(out_dir / "stdout.log", log_mode)
             stderr_log = open(out_dir / "stderr.log", log_mode)
             log_files = [stdout_log, stderr_log]
@@ -176,24 +180,30 @@ def main(resume=None):
             run_name="__main__",
             init_globals={"__exptrack__": exp},  # script can access via globals()
         )
-        _restore_streams(log_files)
+        _restore_streams(log_files, exp)
         # A self-tracking script may have adopted this run and already finished
         # it (its own `with Experiment()` block, or an explicit finish); don't
         # finish twice (Experiment.finish raises on a double-finish).
         if not exp._finished:
             _auto_detect_outputs(exp, start_ts)
             _capture_results_metrics(exp, start_ts, conf, script_path)
+            _capture_printed_metrics(exp, conf)
             exp.finish()
+            _hint_note(exp, crashed=False)
         _maybe_trash_phantom_wrapper(exp, resume)
+        _hint_dashboard()
     except SystemExit as e:
         # Normal exit — treat code 0 as success
         if e.code == 0 or e.code is None:
-            _restore_streams(log_files)
+            _restore_streams(log_files, exp)
             if not exp._finished:
                 _auto_detect_outputs(exp, start_ts)
                 _capture_results_metrics(exp, start_ts, conf, script_path)
+                _capture_printed_metrics(exp, conf)
                 exp.finish()
+                _hint_note(exp, crashed=False)
             _maybe_trash_phantom_wrapper(exp, resume)
+            _hint_dashboard()
             sys.exit(0)
         # Non-zero exit. A script (or a framework/library it uses) commonly
         # catches an exception and calls sys.exit(1); the real error is then
@@ -208,14 +218,18 @@ def main(resume=None):
                 traceback.format_exception(type(cause), cause, cause.__traceback__)
             )
             sys.stderr.write(tb)
-        _restore_streams(log_files)
+        _restore_streams(log_files, exp)
         # If the script adopted this run and already finished it, leave that
         # outcome in place rather than double-finishing (which would raise).
         if not exp._finished:
+            if not _raised_by_argparse(e):
+                _capture_printed_metrics(exp, conf)
             if _raised_by_argparse(e):
                 from .core.queries import ARG_ERROR_KEY
                 exp.log_param(ARG_ERROR_KEY, True)
             exp.fail(f"SystemExit({e.code})", traceback=tb)
+            if not _raised_by_argparse(e):
+                _hint_note(exp, crashed=True)
         sys.exit(e.code)
     except KeyboardInterrupt:
         # Ctrl-C is how a training run most often ends early, and it is not an
@@ -224,9 +238,10 @@ def main(resume=None):
         # still open. A run stuck `running` is excluded from every baseline
         # (`_BASELINE_WHERE`) and only `stale` recovers it, 24 hours later.
         sys.stderr.write("\n[exptrack] interrupted (Ctrl-C)\n")
-        _restore_streams(log_files)
+        _restore_streams(log_files, exp)
         if not exp._finished:
             _auto_detect_outputs(exp, start_ts)
+            _capture_printed_metrics(exp, conf)
             exp.fail("KeyboardInterrupt", interrupted=True)
         # 130 is the conventional shell status for SIGINT, so a job script can
         # tell "I stopped this" from "it crashed".
@@ -236,18 +251,21 @@ def main(resume=None):
         # stderr.log (restoring closes the log files), and capture the full
         # formatted traceback into the run so the failure — file + line —
         # is visible in the dashboard, not just the bare message as a param.
-        tb = traceback.format_exc()
-        traceback.print_exc()
-        _restore_streams(log_files)
+        tb = _user_traceback(e)
+        sys.stderr.write(tb)
+        _restore_streams(log_files, exp)
         # If the script adopted this run and already finished it, leave that
         # outcome in place rather than double-finishing (which would raise).
         if not exp._finished:
+            _capture_printed_metrics(exp, conf)
             exp.fail(str(e), traceback=tb)
+            _hint_note(exp, crashed=True)
         sys.exit(1)
     finally:
         # Restore sys.path[0] so exptrack's own imports aren't affected
         if original_path0 is not None and sys.path:
             sys.path[0] = original_path0
+        _nudge_tidy()
 
 
 def _find_latest_experiment(script_path: str, run_command: str = ""):
@@ -338,8 +356,10 @@ def _maybe_trash_phantom_wrapper(exp, resume):
         print(f"[exptrack] warning: could not trash phantom wrapper: {e}", file=sys.stderr)
 
 
-def _restore_streams(log_files):
-    """Restore original stdout/stderr and close log files."""
+def _restore_streams(log_files, exp=None):
+    """Restore original stdout/stderr and close log files, then give *exp*'s
+    output folder its final name (Windows refuses the rename while the logs
+    are open in it)."""
     if isinstance(sys.stdout, _TeeWriter):
         sys.stdout = sys.stdout._original
     if isinstance(sys.stderr, _TeeWriter):
@@ -350,16 +370,48 @@ def _restore_streams(log_files):
         except Exception as e:
             print(f"[exptrack] warning: could not close log file {getattr(f, 'name', '?')}: {e}",
                   file=sys.stderr)
+    if exp is not None:
+        exp._settle_output_folder()
 
 
+_TEXT_EXTS = ('.txt', '.yaml', '.yml')
 _AUTO_DETECT_EXTS = {
     '.png', '.jpg', '.jpeg', '.pdf', '.svg', '.gif', '.bmp',
     '.csv', '.json', '.jsonl', '.tsv', '.parquet',
     '.pt', '.pth', '.h5', '.hdf5', '.onnx', '.pkl', '.safetensors',
     '.ckpt', '.bin', '.tflite', '.pb', '.msgpack', '.joblib',
     '.log', '.npy', '.npz',
+    # Small result files a script writes beside its checkpoints. Without them
+    # a `model.txt` / `config.yaml` written to a fixed path was never recorded,
+    # so the next run overwrote it with no warning at all.
+    *_TEXT_EXTS,
 }
 _SKIP_DIRS = {'.exptrack', '.git', '__pycache__', 'node_modules', '.venv', 'venv'}
+
+
+def _new_text_files_git_allows() -> set[str]:
+    """`_norm_path`s of the `.txt`/`.yaml` files under the working dir that
+    git reports as **untracked and not ignored** — the only text files outside
+    the run's own folder that are recorded as its outputs.
+
+    An allow-list, not a deny-list: a config edited during a long run (tracked,
+    or ignored like `config.local.yaml`) otherwise became the run's artifact,
+    and a later permanent delete of the run, or tidy emptying the Trash,
+    removed it. No git, or git failing, allows nothing: the failure must not
+    open the filter. Decoded as UTF-8 (what git writes), not the Windows code
+    page, which garbled or refused non-ASCII names and so emptied the list.
+    """
+    from .core.db import _norm_path
+    try:
+        r = subprocess.run(["git", "ls-files", "--others", "--exclude-standard", "-z", "--",
+                            *(f"*{e}" for e in _TEXT_EXTS)],
+                           capture_output=True, timeout=10, stdin=subprocess.DEVNULL)
+    except Exception:
+        return set()
+    if r.returncode != 0:
+        return set()
+    out = r.stdout.decode("utf-8", errors="surrogateescape")
+    return {_norm_path(os.path.join(".", p)) for p in out.split("\0") if p}
 
 
 def _same_content_already_logged(fp: str, own_content: dict) -> bool:
@@ -389,6 +441,35 @@ def _same_content_already_logged(fp: str, own_content: dict) -> bool:
     return digest in hashes
 
 
+def _user_traceback(e: BaseException) -> str:
+    """*e*'s formatted traceback starting at the user's script.
+
+    The leading frames are this wrapper's `runpy.run_path(...)` call and
+    `<frozen runpy>`: a dozen lines, carets included, above the one frame that
+    says where the script broke, on every failed `exptrack run`. They are
+    dropped; a traceback that never reaches the script is kept whole.
+    """
+    tb = e.__traceback__
+    start = tb
+    while start is not None and _is_wrapper_frame(start.tb_frame.f_code.co_filename):
+        start = start.tb_next
+    try:
+        return "".join(traceback.format_exception(type(e), e, start or tb))
+    except Exception as fmt_err:  # never lose the failure over its formatting
+        from .core.utils import debug_log
+        debug_log(f"traceback trim failed: {fmt_err}")
+        return traceback.format_exc()
+
+
+def _is_wrapper_frame(filename: str) -> bool:
+    if filename in ("<frozen runpy>", __file__) or filename.endswith("runpy.py"):
+        return True
+    try:
+        return Path(filename).resolve() == Path(__file__).resolve()
+    except (OSError, ValueError):
+        return False
+
+
 def _raised_by_argparse(e: SystemExit) -> bool:
     """True when *e* is argparse rejecting the command line (a usage error),
     i.e. the innermost frame that raised it is in the argparse module."""
@@ -415,6 +496,124 @@ def _results_file_patterns(conf) -> tuple:
     if not isinstance(pats, (list, tuple)) or not all(isinstance(p, str) for p in pats):
         return _DEFAULT_RESULTS_FILES
     return tuple(pats)
+
+
+_PRINTED_TAIL_BYTES = 20 * 1024 * 1024
+
+
+_PRINTED_MAX_POINTS = 1000
+
+
+def _mark_session_start(exp, out_dir: Path) -> None:
+    """For a resumed run, where this session starts: the logs are appended
+    to, and the run already has the first session's metrics. Without this the
+    second session's printed points were dropped whole, because the key was
+    "already logged" — by the first session's own capture."""
+    try:
+        exp._log_offsets = {n: (out_dir / n).stat().st_size if (out_dir / n).exists() else 0
+                            for n in ("stdout.log", "stderr.log")}
+        from .core import get_db
+        exp._metric_counts_at_start = dict(get_db().execute(
+            "SELECT key, COUNT(*) FROM metrics WHERE exp_id=? GROUP BY key", (exp.id,)))
+    except Exception as e:
+        from .core.utils import debug_log
+        debug_log(f"resume offsets failed: {e}")
+
+
+def _read_log_tail(path: Path, start: int = 0) -> str:
+    """The log from *start* (this session's first byte), at most its last
+    20 MB, decoded leniently: a week-long run's log is not worth reading whole
+    for its metrics."""
+    try:
+        size = path.stat().st_size
+        with open(path, "rb") as f:
+            f.seek(max(start, size - _PRINTED_TAIL_BYTES, 0))
+            return f.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _continue_steps(conn, exp_id: str, key: str, pts: list) -> list:
+    """A resumed session's points, moved past the steps the run already has
+    for *key*. Lines with no epoch number count from 0 in each session's
+    log, so the second session's curve was drawn over the first's."""
+    row = conn.execute("SELECT MAX(step) FROM metrics WHERE exp_id=? AND key=?",
+                       (exp_id, key)).fetchone()
+    last = row[0] if row else None
+    if last is None or not pts or min(st for st, _ in pts) > last:
+        return pts
+    shift = last + 1 - min(st for st, _ in pts)
+    return [(st + shift, v) for st, v in pts]
+
+
+def _thin(pts: list, limit: int = _PRINTED_MAX_POINTS) -> list:
+    """At most *limit* points, by counting (metrics.md: never `step % N`),
+    always keeping the last."""
+    if len(pts) <= limit:
+        return pts
+    every = -(-len(pts) // limit)
+    kept = pts[::every]
+    if kept[-1] is not pts[-1]:
+        kept.append(pts[-1])
+    return kept
+
+
+def _capture_printed_metrics(exp, conf):
+    """Log the metrics a script printed (`loss=0.08`, `val_acc: 0.96`) and
+    never logged. The rules are in `capture/printed_metrics.py`.
+
+    stdout first; stderr (where `logging` and tqdm write) only for keys stdout
+    did not have. Never a key the run already has from any other source: the
+    script's own series, TensorBoard or a results file is the better record.
+    Runs on failure and Ctrl-C too, since the partial curve is the useful part
+    of a crash. Says which keys it took, and never costs the run.
+    """
+    auto = conf.get("auto_capture") or {}
+    if auto.get("stdout_metrics", True) is False:
+        return
+    out_dir = getattr(exp, "_output_dir", "")
+    if not out_dir:
+        return
+    # A sweep wrapper's log holds every child's prints; each child logged
+    # its own metrics, and parsing them onto the wrapper would merge them into
+    # one series and stop it being trashed as a phantom.
+    if getattr(exp, "_had_foreign_child", False):
+        return
+    try:
+        from .capture.printed_metrics import parse_printed_metrics
+        from .core import get_db
+        from .core.utils import is_user_param_key
+        before = getattr(exp, "_metric_counts_at_start", {}) or {}
+        logged = {k for k, n in get_db().execute(
+            "SELECT key, COUNT(*) FROM metrics WHERE exp_id=? GROUP BY key", (exp.id,))
+            if n > before.get(k, 0)}
+        params = {k: v for k, v in (exp._params or {}).items() if is_user_param_key(k)}
+        offsets = getattr(exp, "_log_offsets", {}) or {}
+        found: dict = {}
+        for name in ("stdout.log", "stderr.log"):
+            text = _read_log_tail(Path(out_dir) / name, offsets.get(name, 0))
+            for key, pts in parse_printed_metrics(text, params).items():
+                if key not in found and key not in logged:
+                    found[key] = pts
+        if not found:
+            return
+        found = {k: _continue_steps(get_db(), exp.id, k, _thin(p)) if before.get(k) else _thin(p)
+                 for k, p in found.items()}
+        for key, pts in found.items():
+            for step, value in pts:
+                exp.log_metric(key, value, step=step)
+        n = max(len(p) for p in found.values())
+        keys = ", ".join(sorted(found)[:8]) + (" …" if len(found) > 8 else "")
+        print(f"[exptrack] metrics from output: {keys} "
+              f"({n} point{'s' if n != 1 else ''})", file=sys.stderr)
+    except KeyboardInterrupt:
+        # Ctrl-C while the log is read must not decide how the run ended: a
+        # finished run would be recorded as failed + interrupted, and one
+        # already handling a Ctrl-C would be left `running`.
+        print("[exptrack] skipped reading metrics from output", file=sys.stderr)
+    except Exception as e:
+        from .core.utils import debug_log
+        debug_log(f"printed-metric capture failed: {e}")
 
 
 def _capture_results_metrics(exp, start_ts, conf, script_path):
@@ -502,7 +701,7 @@ def _auto_detect_outputs(exp, start_ts):
     swept its children's checkpoints onto it.
     """
     skip_dirs = _SKIP_DIRS
-    from .core.db import _norm_path, path_within_any
+    from .core.db import _norm_path, path_within, path_within_any
     from .core.utils import is_python_env_dir
 
     # Collect paths already registered so we don't double-log, and the paths
@@ -557,6 +756,8 @@ def _auto_detect_outputs(exp, start_ts):
     except Exception as e:
         print(f"[exptrack] warning: could not load existing artifacts: {e}", file=sys.stderr)
 
+    own_dir = _norm_path(exp._output_dir) if getattr(exp, "_output_dir", None) else ""
+    allowed: set[str] | None = None
     try:
         for root, dirs, files in os.walk('.'):
             # By marker as well as by name: a venv called `env` or `myenv`
@@ -570,6 +771,11 @@ def _auto_detect_outputs(exp, start_ts):
                 fp = os.path.join(root, f)
                 try:
                     norm = _norm_path(fp)
+                    if ext in _TEXT_EXTS and not (own_dir and path_within(norm, own_dir)):
+                        if allowed is None:
+                            allowed = _new_text_files_git_allows()
+                        if norm not in allowed:
+                            continue
                     if (os.path.getmtime(fp) < start_ts
                             or norm in already_registered
                             or path_within_any(norm, foreign_dirs)):
@@ -579,7 +785,7 @@ def _auto_detect_outputs(exp, start_ts):
                         # Not silent: a run killed outright stays `running` and
                         # keeps its claim, so this is also how a stale claim
                         # shows up. `exptrack stale` releases those.
-                        print(f"[exptrack] note: not logging {fp} — run "
+                        print(f"[exptrack] note: not logging {fp} - run "
                               f"{owner[:6]} is still running and holds it",
                               file=sys.stderr)
                         continue
@@ -595,5 +801,78 @@ def _auto_detect_outputs(exp, start_ts):
         print(f"[exptrack] warning: auto-detect outputs scan failed: {e}", file=sys.stderr)
 
 
-if __name__ == "__main__":
+def _hint_dashboard():
+    """After a successful run, say where to look at it — once no dashboard has
+    ever been started for this project or user. A first run used to end on
+    its own summary with nothing pointing at the dashboard that shows it.
+    Reads only the state files (no port probe), and never fails the run."""
+    try:
+        from .dashboard.daemon import global_state_path, state_file_path
+        if state_file_path().exists() or global_state_path().exists():
+            return
+        print("[exptrack] view it: exptrack ui start", file=sys.stderr)
+    except Exception:
+        pass
+
+
+def _hint_note(exp, crashed: bool):
+    """One line inviting a note at the two moments one is worth writing and
+    easiest to write: a crash, and a new best for the script. Prompting would
+    stall a shell loop of runs; a line costs nothing to ignore. Never fails
+    the run."""
+    try:
+        # The id, not --last: another run may have ended by the time you type.
+        how = f'exptrack note {exp.id[:6]} "…"'
+        if crashed:
+            print(f"[exptrack] worth a note while you remember why: {how}", file=sys.stderr)
+            return
+        from .core import get_db
+        from .core.leaderboard import top_runs
+        conn = get_db()
+        ids = [r[0] for r in conn.execute(
+            "SELECT id FROM experiments WHERE script=? AND status='done' "
+            "AND deleted_at IS NULL ORDER BY created_at DESC LIMIT 500", (exp.script,))]
+        top = top_runs(conn, ids, limit=1, include_failed=False)
+        if top.get("n_scored", 0) < 2 or not top.get("runs"):
+            return
+        best = top["runs"][0]
+        if best["id"] == exp.id:
+            from .core.queries import _fmt_val
+            print(f"[exptrack] new best {top['metric']['key']} "
+                  f"({_fmt_val(best['value'])}) — worth a note: {how}", file=sys.stderr)
+    except Exception as e:
+        from .core.utils import debug_log
+        debug_log(f"note hint failed: {e}")
+
+
+def _nudge_tidy():
+    """At most once a week, one line when `exptrack tidy` has a lot to
+    suggest: nobody remembers to clean up for months, so the reminder comes to
+    them. Never fails the run."""
+    try:
+        from .cli.tidy_cmds import print_nudge
+        print_nudge()
+    except Exception:
+        pass
+
+
+def _entry():
+    """`python -m exptrack ...`: a CLI command, or a script to wrap.
+
+    `python -m exptrack run train.py` is what someone types when `exptrack`
+    is not on PATH. It used to take "run" as the script and fail with
+    "run not found". A first argument that names a CLI command and is not a
+    file here goes to the CLI; `python -m exptrack train.py` still wraps.
+    """
+    first = sys.argv[1] if len(sys.argv) > 1 else ""
+    if first and not Path(first).is_file():
+        from .cli.main import _DISPATCH
+        if first in _DISPATCH:
+            from .cli import main as cli_main
+            cli_main()
+            return
     main()
+
+
+if __name__ == "__main__":
+    _entry()

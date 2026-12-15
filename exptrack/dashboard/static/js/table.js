@@ -71,6 +71,7 @@ function renderTableActionsBar() {
   const n = selectedIds.size;
   if (n === 0) {
     bar.style.display = 'none';
+    _reserveRoomForBar(null);
     return;
   }
   bar.style.display = 'flex';
@@ -80,7 +81,8 @@ function renderTableActionsBar() {
     html += '<button class="primary" onclick="compareSelected()">Compare (' + n + ')</button>';
   }
   html += '<button onclick="hideSelected()">Hide (' + n + ')</button>';
-  html += '<button onclick="promptBulkAddToStudy()">Add to Study</button>';
+  html += '<button class="label-box-btn" onclick="openLabelBox([...selectedIds], this)"'
+    + ' title="Add or remove tags and studies on the selected runs (L)">Label…</button>';
   // Only when the selection actually contains running runs, and counting only
   // those: a "Finish (7)" that would change 2 runs offers an action against
   // the set the user picked rather than the set it can act on.
@@ -95,6 +97,15 @@ function renderTableActionsBar() {
   html += '<button onclick="bulkCompact()">Compact</button>';
   html += '<button class="danger" onclick="sidebarBulkDelete()">Delete (' + n + ')</button>';
   bar.innerHTML = html;
+  _reserveRoomForBar(bar);
+}
+
+// The bar floats over the bottom of the page (see table.css), so without room
+// reserved under the table the last two rows sat behind it and couldn't be
+// scrolled clear — the rows a user had just ticked, often.
+function _reserveRoomForBar(bar) {
+  const h = bar ? bar.offsetHeight : 0;
+  document.body.style.paddingBottom = h ? (h + 32) + 'px' : '';
 }
 
 // sidebarBulkDelete() now lives in JS_TRASH — opens the confirm modal with
@@ -121,7 +132,7 @@ function _bulkFormat(fmt) { return fmt === 'plain' ? 'text' : fmt; }
 async function sidebarExportFmt(fmt) {
   owlSpeak('export');
   const ids = [...selectedIds];
-  const data = await postApi('/api/bulk-export', {ids, format: _bulkFormat(fmt)});
+  const data = await postApi('/api/bulk-export', {ids, format: _bulkFormat(fmt), skip: exportSkip()});
   const text = _exportText(data, fmt);
   if (text === null) {
     owlSay('Export failed' + (data && data.error ? ': ' + data.error : '.'));
@@ -146,7 +157,7 @@ async function sidebarExportFmt(fmt) {
 
 async function sidebarCopyFmt(fmt) {
   const ids = [...selectedIds];
-  const data = await postApi('/api/bulk-export', {ids, format: _bulkFormat(fmt), patch: false});
+  const data = await postApi('/api/bulk-export', {ids, format: _bulkFormat(fmt), patch: false, skip: exportSkip()});
   const text = _exportText(data, fmt);
   if (text === null) {
     owlSay('Copy failed' + (data && data.error ? ': ' + data.error : '.'));
@@ -156,10 +167,6 @@ async function sidebarCopyFmt(fmt) {
   // Markdown carries its HTML rendering, so a paste into OneNote is tables.
   await copyRich(text, (data && data.html) || '',
                  ids.length + ' experiment(s) as ' + (fmt === 'plain' ? 'plain text' : fmt));
-}
-
-async function sidebarCopyText() {
-  sidebarCopyFmt('plain');
 }
 
 function setGroup(field) {
@@ -193,7 +200,7 @@ function toggleSort(col) {
     sortCol = col;
     // Params read most naturally low\u2192high (lr 0.001 \u2026 0.1), like the other
     // value-ish columns; timestamps and metrics default to newest/highest first.
-    sortDir = (col === 'name' || col === 'status' || col === 'id' || isParamCol(col)) ? 'asc' : 'desc';
+    sortDir = (col === 'name' || col === 'status' || col === 'id' || col === 'labels' || isParamCol(col)) ? 'asc' : 'desc';
   }
   renderExperiments();
   updateSortHeaders();
@@ -226,6 +233,41 @@ function _cmpMissingLast(va, vb, aMiss, bMiss, dir) {
   return desc ? -cmp : cmp;
 }
 
+// Search is word-by-word and every word must match (so `baseline lr0.01`
+// finds runs that are both, where the whole string used to be one substring
+// that matched nothing). `#name` matches a tag and `study:name` a study, and
+// only those; any other word matches the name, id, tags, studies, params,
+// branch or notes.
+function parseSearchQuery(q) {
+  const out = {tags: [], studies: [], words: []};
+  String(q || '').toLowerCase().split(/\s+/).filter(Boolean).forEach(w => {
+    if (w.startsWith('#') && w.length > 1) out.tags.push(w.slice(1));
+    else if (w.startsWith('study:') && w.length > 6) out.studies.push(w.slice(6));
+    else out.words.push(w);
+  });
+  return out;
+}
+
+function runMatchesSearch(e, parsed) {
+  const tags = (e.tags || []).map(t => String(t).toLowerCase());
+  const studies = (e.studies || []).map(g => String(g).toLowerCase());
+  if (!parsed.tags.every(t => tags.some(x => x.includes(t)))) return false;
+  if (!parsed.studies.every(g => studies.some(x => x.includes(g)))) return false;
+  if (!parsed.words.length) return true;
+  const params = e.params || {};
+  const hay = [e.name, e.id, e.git_branch, e.notes, ...tags, ...studies,
+    ...Object.keys(params), ...Object.values(params).map(String)]
+    .map(x => String(x || '').toLowerCase());
+  return parsed.words.every(w => hay.some(h => h.includes(w)));
+}
+
+// Tags are "any of these"; a study narrows further (AND). Empty sets match all.
+function labelFilterMatch(e, tagSet, studySet) {
+  if (tagSet.size && !(e.tags || []).some(t => tagSet.has(t))) return false;
+  if (studySet.size && !(e.studies || []).some(g => studySet.has(g))) return false;
+  return true;
+}
+
 // `opts.includeFailed` forces failed runs through regardless of the list's own
 // filter. The parameter matrix needs that: it carries its own include-failed
 // control, and the list's filter would otherwise strip those runs out before
@@ -241,11 +283,8 @@ function getFilteredExperiments(opts) {
   if (hiddenIds.size > 0) {
     exps = exps.filter(e => !hiddenIds.has(e.id));
   }
-  if (tagFilter) {
-    exps = exps.filter(e => (e.tags || []).includes(tagFilter));
-  }
-  if (studyFilter) {
-    exps = exps.filter(e => (e.studies || []).includes(studyFilter));
+  if (tagFilters.size || studyFilters.size) {
+    exps = exps.filter(e => labelFilterMatch(e, tagFilters, studyFilters));
   }
   if (autoNamedOnly) {
     exps = exps.filter(e => e.name_is_auto || recentlyRenamedIds.has(e.id));
@@ -260,29 +299,12 @@ function getFilteredExperiments(opts) {
     exps = exps.filter(e => e.status !== 'failed');
   }
   if (dateRange) {
-    if (dateRange === 'today') {
-      const todayKey = dayKeyOf(new Date().toISOString());
-      exps = exps.filter(e => dayKeyOf(e.created_at) === todayKey);
-    } else {
-      const days = dateRange === '7d' ? 7 : dateRange === '30d' ? 30 : 0;
-      if (days) {
-        const cutoff = Date.now() - days * 86400 * 1000;
-        exps = exps.filter(e => { const d = expDate(e.created_at); return d && !isNaN(d) && d.getTime() >= cutoff; });
-      }
-    }
+    const now = new Date();
+    exps = exps.filter(e => inDateRange(e.created_at, dateRange, now));
   }
   if (searchQuery) {
-    const q = searchQuery.toLowerCase();
-    exps = exps.filter(e =>
-      e.name.toLowerCase().includes(q) ||
-      e.id.toLowerCase().includes(q) ||
-      (e.tags || []).some(t => t.toLowerCase().includes(q)) ||
-      (e.studies || []).some(g => g.toLowerCase().includes(q)) ||
-      Object.keys(e.params || {}).some(k => k.toLowerCase().includes(q)) ||
-      Object.values(e.params || {}).some(v => String(v).toLowerCase().includes(q)) ||
-      (e.git_branch || '').toLowerCase().includes(q) ||
-      (e.notes || '').toLowerCase().includes(q)
-    );
+    const parsed = parseSearchQuery(searchQuery);
+    exps = exps.filter(e => runMatchesSearch(e, parsed));
   }
   // Sorting by the Result column ranks runs against each other, so it needs the
   // one metric the *set* is judged by — computed once here, not per comparison.
@@ -341,8 +363,11 @@ function getFilteredExperiments(opts) {
       case 'name': av = a.name.toLowerCase(); bv = b.name.toLowerCase(); break;
       case 'status': av = a.status; bv = b.status; break;
       case 'id': av = a.id; bv = b.id; break;
-      case 'tags': av = (a.tags||[]).length; bv = (b.tags||[]).length; break;
-      case 'studies': av = (a.studies||[]).length; bv = (b.studies||[]).length; break;
+      case 'labels': {
+        // By first study, then first tag; a run with no labels sinks.
+        const ka = labelSortKey(a), kb = labelSortKey(b);
+        return _cmpMissingLast(ka, kb, ka === null, kb === null);
+      }
       case 'stage': av = a.stage != null ? a.stage : Infinity; bv = b.stage != null ? b.stage : Infinity; break;
       case 'created_at': default: av = a.created_at||''; bv = b.created_at||''; break;
     }

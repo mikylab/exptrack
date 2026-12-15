@@ -14,7 +14,8 @@ import sys
 
 def test_js_image_compare_functions():
     """JS_IMAGE_COMPARE contains all required comparison functions."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
 
     required_functions = [
         'openCompareModal',
@@ -37,7 +38,8 @@ def test_js_image_compare_functions():
 
 def test_js_image_compare_modes():
     """JS_IMAGE_COMPARE supports side-by-side, overlay, and swipe modes."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
 
     assert "'side'" in JS_IMAGE_COMPARE, "Side-by-side mode not found"
     assert "'overlay'" in JS_IMAGE_COMPARE, "Overlay mode not found"
@@ -55,7 +57,8 @@ def test_js_image_compare_modes():
 
 def test_css_image_compare_classes():
     """CSS_IMAGE_COMPARE contains all required style classes."""
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
 
     required_classes = [
         '.img-cmp-overlay',
@@ -85,7 +88,7 @@ def test_css_image_compare_classes():
 
 def test_get_all_js_includes_image_compare():
     """get_all_js() output includes image comparison code."""
-    from exptrack.dashboard.static_parts.scripts import get_all_js
+    from exptrack.dashboard.static import get_all_js
 
     all_js = get_all_js()
     assert 'openCompareModal' in all_js, "get_all_js() should include openCompareModal"
@@ -97,7 +100,7 @@ def test_get_all_js_includes_image_compare():
 
 def test_get_all_css_includes_image_compare():
     """get_all_css() output includes image comparison styles."""
-    from exptrack.dashboard.static_parts.styles import get_all_css
+    from exptrack.dashboard.static import get_all_css
 
     all_css = get_all_css()
     assert '.img-cmp-overlay' in all_css, "get_all_css() should include .img-cmp-overlay"
@@ -108,7 +111,8 @@ def test_get_all_css_includes_image_compare():
 
 def test_cross_run_compare_fetches_images():
     """doCompare() in JS_COMPARE fetches images from both experiments."""
-    from exptrack.dashboard.static_parts.scripts import JS_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_COMPARE = read_asset("js", "compare")
 
     assert "/api/images/" in JS_COMPARE, "doCompare should fetch images via /api/images/"
     assert "crossCmpA" in JS_COMPARE, "doCompare should reset crossCmpA"
@@ -120,7 +124,8 @@ def test_cross_run_compare_fetches_images():
 
 def test_intra_run_compare_in_load_images():
     """loadImages() in JS_TIMELINE includes compare toggle and selection mode."""
-    from exptrack.dashboard.static_parts.scripts import JS_TIMELINE
+    from exptrack.dashboard.static import read_asset
+    JS_TIMELINE = read_asset("js", "timeline")
 
     assert "img-compare-toggle" in JS_TIMELINE, "loadImages should render compare toggle button"
     assert "toggleImgCompare" in JS_TIMELINE, "loadImages should call toggleImgCompare"
@@ -133,7 +138,8 @@ def test_intra_run_compare_in_load_images():
 
 def test_swipe_pointer_events():
     """Swipe mode uses pointer events for dragging."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
 
     assert 'pointerdown' in JS_IMAGE_COMPARE, "Swipe should use pointerdown"
     assert 'pointermove' in JS_IMAGE_COMPARE, "Swipe should use pointermove"
@@ -147,8 +153,11 @@ def test_side_by_side_names_the_run_each_image_came_from():
     """Both runs usually write the same file name, so a cross-run overlay that
     labelled each panel with the file name alone said nothing about which side
     was which."""
-    from exptrack.dashboard.static_parts.scripts import JS_COMPARE, JS_IMAGE_COMPARE
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_COMPARE = read_asset("js", "compare")
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
 
     assert "function openCompareModal(src1, name1, src2, name2, run1, run2, opts)" in (
         JS_IMAGE_COMPARE), "the modal must accept the run each image is from"
@@ -168,8 +177,11 @@ def test_the_modal_can_flip_through_a_runs_images():
     """Picking two of 900 images by closing the modal, scrolling and picking
     again is the cost this removes: each side steps through its own list, and
     a name query jumps straight to one."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE, JS_TIMELINE
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
+    JS_TIMELINE = read_asset("js", "timeline")
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
 
     for fn in ("function stepCompareImage(", "function jumpCompareImage(",
                "function _renderCmpNav("):
@@ -184,8 +196,12 @@ def test_the_modal_can_flip_through_a_runs_images():
 
 
 def test_both_image_pickers_can_be_searched_by_name():
-    from exptrack.dashboard.static_parts.scripts import JS_COMPARE, JS_TIMELINE
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE, CSS_IMAGES
+    from exptrack.dashboard.static import read_asset
+    JS_COMPARE = read_asset("js", "compare")
+    JS_TIMELINE = read_asset("js", "timeline")
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
+    CSS_IMAGES = read_asset("css", "images")
 
     assert "_onCmpImgSearch" in JS_COMPARE and "cmp-img-search" in JS_COMPARE
     assert "cmp-img-search" in CSS_IMAGE_COMPARE
@@ -201,7 +217,10 @@ def test_a_small_image_is_enlarged_by_the_modal_not_shrunk():
     the cell width — clicking to enlarge made it smaller. Both modals scale a
     small image up to the space they have, and every image in one modal takes
     the same scale so an overlay compare still aligns."""
-    from exptrack.dashboard.static_parts.scripts import JS_CORE, JS_IMAGE_COMPARE, JS_TIMELINE
+    from exptrack.dashboard.static import read_asset
+    JS_CORE = read_asset("js", "core")
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
+    JS_TIMELINE = read_asset("js", "timeline")
 
     assert "function fitModalImages(" in JS_CORE
     assert "MODAL_IMAGE_MAX_UPSCALE" in JS_CORE, (
@@ -223,12 +242,13 @@ def test_the_image_modals_offer_more_than_one_backdrop():
     sample. The default is unchanged; the alternatives are one click away, the
     choice is remembered, and the modal chrome takes its colour from the same
     tokens so a light backdrop is not white text on white."""
-    from exptrack.dashboard.static_parts.scripts import (
-        JS_CORE,
-        JS_IMAGE_COMPARE,
-        JS_TIMELINE,
-    )
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE, CSS_IMAGES
+    from exptrack.dashboard.static import read_asset
+    JS_CORE = read_asset("js", "core")
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
+    JS_TIMELINE = read_asset("js", "timeline")
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
+    CSS_IMAGES = read_asset("css", "images")
 
     assert "MODAL_BACKDROPS" in JS_CORE
     for preset in ("'dark'", "'light'", "'grey'", "'checker'"):
@@ -255,7 +275,8 @@ def test_the_image_modals_offer_more_than_one_backdrop():
 
 def test_overlay_range_slider():
     """Overlay mode has a range slider for opacity control."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
 
     assert 'type="range"' in JS_IMAGE_COMPARE, "Overlay should have range input"
     assert 'min="0"' in JS_IMAGE_COMPARE, "Range should start at 0"
@@ -269,8 +290,10 @@ def test_overlay_can_tint_each_side_so_differences_show():
     is large: both images are half-drawn, so a shifted boundary or a handful of
     wrong pixels is invisible. Tinting each side and adding them makes
     agreement neutral and disagreement coloured."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
-    from exptrack.dashboard.static_parts.styles import CSS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
+    from exptrack.dashboard.static import read_asset
+    CSS_IMAGE_COMPARE = read_asset("css", "image_compare")
 
     assert "IMG_CMP_TINTS" in JS_IMAGE_COMPARE
     for t in ("'none'", "'yellowblue'", "'redcyan'", "'difference'"):
@@ -297,7 +320,8 @@ def test_overlay_can_tint_each_side_so_differences_show():
 
 def test_escape_closes_modal():
     """Compare modal closes on Escape key."""
-    from exptrack.dashboard.static_parts.scripts import JS_IMAGE_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_IMAGE_COMPARE = read_asset("js", "image_compare")
 
     assert 'Escape' in JS_IMAGE_COMPARE, "Modal should listen for Escape key"
     assert 'closeCompareModal' in JS_IMAGE_COMPARE, "Should call closeCompareModal"

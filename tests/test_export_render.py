@@ -263,3 +263,24 @@ def test_the_notes_copy_format_is_the_notes_and_their_html(tmp_project):
     assert got["notes_text"] == NOTES
     assert got["html"] == markdown_to_html(NOTES)
     assert "<ol>" in got["html"] and "☐ try ls=0.4" in got["html"]
+
+
+def test_run_label_trusts_name_is_auto_over_the_name_shape():
+    """`run_cafe` ends like a generated name; a run the user named it is still
+    labelled by its name, because the stored flag says so."""
+    from exptrack.core.export_render import _run_label
+
+    user = {"id": "abc123456789", "name": "run_cafe", "name_is_auto": False}
+    assert _run_label(user) == "run_cafe (abc12345)"
+    auto = {"id": "abc123456789", "name": "12.10.26_train_lam0.1_abc1",
+            "name_is_auto": True, "params": {"lam": 0.1}}
+    assert _run_label(auto, ["lam"]) == "lam=0.1 (abc12345)"
+
+
+def test_experiment_detail_carries_name_is_auto(tmp_project):
+    from exptrack.core import Experiment, get_db
+    from exptrack.core.queries import get_experiment_detail
+
+    exp = Experiment(script="train.py", name="run_cafe")
+    exp.finish()
+    assert get_experiment_detail(get_db(), exp.id)["name_is_auto"] is False

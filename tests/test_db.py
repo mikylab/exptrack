@@ -591,3 +591,50 @@ def test_get_db_does_not_create_the_project_dir_behind_exptrack_dirs_back(
     finally:
         _db._local.conn = None
         _db._local.db_path = None
+
+
+# ---------------------------------------------------------------------------
+# Public finish_experiment — the same resolver and duration as the CLI
+# ---------------------------------------------------------------------------
+
+def _insert_run(conn, exp_id, created, updated, status="running", duration=None):
+    conn.execute(
+        "INSERT INTO experiments (id, name, status, created_at, updated_at, duration_s) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (exp_id, exp_id, status, created, updated, duration),
+    )
+    conn.commit()
+
+
+def test_public_finish_experiment_refuses_ambiguous_prefix(db_conn):
+    """A prefix matching two runs finishes neither (it used to pick one)."""
+    from exptrack import finish_experiment
+    _insert_run(db_conn, "abc111", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00")
+    _insert_run(db_conn, "abc222", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00")
+    assert finish_experiment("abc") is False
+    statuses = {r["status"] for r in db_conn.execute("SELECT status FROM experiments")}
+    assert statuses == {"running"}
+
+
+def test_public_finish_experiment_escapes_like_wildcards(db_conn):
+    """`_` in a prefix is a literal, not a one-character wildcard."""
+    from exptrack import finish_experiment
+    _insert_run(db_conn, "abcdef", "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00")
+    assert finish_experiment("ab_") is False
+    assert finish_experiment("abc") is True
+    assert finish_experiment("abc") is False  # already done
+
+
+def test_public_finish_experiment_resumed_duration_accumulates(db_conn):
+    """A resumed run's duration is prior sessions + this one, not since-creation."""
+    from datetime import datetime, timedelta, timezone
+
+    from exptrack import finish_experiment
+    now = datetime.now(timezone.utc)
+    created = (now - timedelta(days=1)).isoformat()
+    resumed = (now - timedelta(seconds=60)).isoformat()
+    _insert_run(db_conn, "resumed1", created, resumed, duration=100.0)
+    assert finish_experiment("resumed1") is True
+    d = db_conn.execute(
+        "SELECT duration_s FROM experiments WHERE id='resumed1'").fetchone()[0]
+    assert 150 < d < 400, d  # ~160 s, never the ~86400 s since creation

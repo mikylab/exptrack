@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import atexit
 import hashlib
+import itertools
 import json
 import math
 import platform
@@ -21,7 +22,6 @@ import traceback as _tb
 import uuid
 import weakref
 from contextlib import contextmanager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -33,7 +33,7 @@ from .git import git_info
 from .gpu import gpu_info
 from .naming import make_run_name, output_path
 from .script_snapshot import capture_script_snapshot
-from .utils import debug_log, join_notes, resolve_script_identity, safe_call
+from .utils import debug_log, join_notes, now_iso, resolve_script_identity, safe_call
 
 _VALID_STATUSES = {"running", "done", "failed"}
 
@@ -74,6 +74,25 @@ def _claim_run_wrapper() -> Experiment | None:
 # just falls off the end without calling finish() still keeps its last points;
 # only a hard kill (SIGKILL) can lose them, bounded by the interval.
 _live_runs: weakref.WeakSet[Experiment] = weakref.WeakSet()
+_LIVE_SEQ = itertools.count(1)
+
+
+def current_run() -> Experiment | None:
+    """The run this process is recording into: the newest unfinished one.
+
+    What a top-level ``exptrack.log_metric(...)`` writes to — the `exptrack
+    run` wrapper (or the script's own run that adopted it), a notebook's run,
+    or a run the script started itself. The newest wins, so a sweep that
+    starts one run per iteration inside a wrapped script logs to the run of
+    the iteration it is in, not to the wrapper. "Newest" is the order runs
+    became live in this process, not ``created_at``: a resumed run keeps its
+    old creation time, and ranking by it sent the metrics of a run just
+    resumed to whichever other run was created later.
+    """
+    live = [r for r in list(_live_runs) if not getattr(r, "_finished", True)]
+    if not live:
+        return None
+    return max(live, key=lambda r: getattr(r, "_live_seq", 0))
 
 
 def _flush_live_runs() -> None:
@@ -339,6 +358,7 @@ class Experiment:
         self._last_metric_commit = float("-inf")
         self._metrics_uncommitted = False
         _live_runs.add(self)
+        self._live_seq = next(_LIVE_SEQ)
 
         # Detect caller script if not given
         if not script:
@@ -362,8 +382,17 @@ class Experiment:
         # the run's `script` field, and passing that generated name in as `name`
         # made every pipeline run look user-named.
         self.id = uuid.uuid4().hex[:12]
-        self.name = name or make_run_name(naming_hint or script, self._params,
-                                          uid=self.id[:8])
+        # What the name is built from: a `run-start --script train.py` hint when
+        # there is one (the run's own `script` is then the calling shell script).
+        self._naming_script = naming_hint or self.script
+        if naming_hint and naming_hint != self.script:
+            # Kept on the run so Settings → Run names lists it under the
+            # script that names it, not the shell script that launched it.
+            self._params["_naming_script"] = naming_hint
+        if name:
+            self.name = name
+        else:
+            self.name, self._params["_name_chips"] = self._auto_name()
 
         # Snapshot git state at run time — this is the key traceability link
         ginfo = git_info()
@@ -390,7 +419,7 @@ class Experiment:
             print(f"[exptrack] warning: GPU detection failed: {e}", file=sys.stderr)
         self._finished  = False
         self._defer_commit = False
-        self.created_at = datetime.now(timezone.utc).isoformat()
+        self.created_at = now_iso()
         self.project    = conf.get("project", cfg.project_root().name)
 
         # Deduplicate: skip snapshot if this script+params hash was already saved
@@ -519,6 +548,7 @@ class Experiment:
         exp._last_metric_commit = float("-inf")
         exp._metrics_uncommitted = False
         _live_runs.add(exp)
+        exp._live_seq = next(_LIVE_SEQ)
 
         exp._params = {r["key"]: json.loads(r["value"]) for r in conn.execute(
             "SELECT key, value FROM params WHERE exp_id=?", (exp.id,)).fetchall()}
@@ -527,7 +557,7 @@ class Experiment:
             (exp.id,)).fetchone()[0]
 
         conn.execute("UPDATE experiments SET status='running', updated_at=? WHERE id=?",
-                     (datetime.now(timezone.utc).isoformat(), exp.id))
+                     (now_iso(), exp.id))
         conn.commit()
 
         # Log a timeline event so the dashboard shows when/why this was resumed
@@ -634,6 +664,13 @@ class Experiment:
                 pass  # fall back to storing inline
         try:
             conn.execute("BEGIN IMMEDIATE")
+            # Under the write lock, so a run launched alongside this one has
+            # either saved its name already or will see this one.
+            settled = self._settle_unique_name(conn, self.name)
+            if settled != self.name:
+                self.name = settled
+                self._output_dir = str(
+                    cfg.project_root() / conf.get("outputs_dir", "outputs") / self.name)
             # Upsert on the columns this method owns, rather than INSERT OR
             # REPLACE: OR REPLACE deletes the row and re-inserts it, so every
             # column absent from this list — duration_s, deleted_at, studies,
@@ -798,27 +835,154 @@ class Experiment:
         """
         if getattr(self, "_resumed", False) or not getattr(self, "name_is_auto", True):
             return
-        from .naming import make_run_name
-        self._rename(make_run_name(self.script, self._params, uid=self.id[:8]),
-                     quiet=quiet)
+        name, chips = self._auto_name()
+        self._params["_name_chips"] = chips
+        self._rename(name, quiet=quiet, chips=chips)
 
-    def _rename(self, new_name: str, quiet: bool = False):
+    def _auto_name(self) -> tuple[str, list]:
+        """A generated name and the labels that explain it, decided together
+        against one previous run — the labels are stored with the run, so they
+        say what the name was built from even after later runs finish."""
+        from .naming import name_chips
+        prev, taken, varying = self._name_context()
+        basis = self._naming_basis()
+        name = make_run_name(basis, self._params, uid=self.id,
+                             prev_params=prev, is_taken=taken, varying=varying)
+        try:
+            chips = name_chips(basis, self._params, prev, varying)
+        except Exception as e:
+            debug_log(f"naming: labels failed: {e}")
+            chips = []
+        return name, chips
+
+    def _naming_basis(self) -> str:
+        return getattr(self, "_naming_script", None) or self.script
+
+    def _settle_unique_name(self, conn, candidate: str) -> str:
+        """*candidate*, or a longer-id version of it if another run already
+        saved that name.
+
+        The check in ``_name_context`` runs before this run has written
+        anything, so two runs launched together (a SLURM array) both see the
+        name as free. Called again inside the write transaction that saves the
+        name, after the other run's row is visible, so only one of them keeps
+        it — the name is also the output folder. A name the user chose is
+        theirs to repeat.
+        """
+        if not getattr(self, "name_is_auto", True):
+            return candidate
+        try:
+            clash = conn.execute(
+                "SELECT 1 FROM experiments WHERE name=? AND id != ? LIMIT 1",
+                (candidate, self.id)).fetchone()
+            if not clash:
+                return candidate
+            prev, taken, varying = self._name_context()
+            return make_run_name(self._naming_basis(), self._params, uid=self.id,
+                                 prev_params=prev, varying=varying,
+                                 is_taken=lambda n: n == candidate or taken(n))
+        except Exception as e:
+            debug_log(f"naming: uniqueness re-check failed: {e}")
+            return candidate
+
+    def _name_context(self):
+        """What naming needs to know beyond this run: the previous run of the
+        same script's settings (which decide what goes in the name), the
+        settings its recent runs varied (a sweep's axes), and a check that a
+        candidate name is free — the name is also the output folder.
+
+        Failure here only costs the comparison, never the run.
+        """
+        prev = None
+        varying: list = []
+        conn = None
+        try:
+            conn = get_db()
+            from .queries import previous_run_params, recent_varying_keys
+            before = getattr(self, "created_at", None) or now_iso()
+            prev = previous_run_params(conn, self.script, self.id, before)
+            varying = recent_varying_keys(conn, self.script, self.id, before)
+        except Exception as e:
+            debug_log(f"naming: previous-run lookup failed: {e}")
+        outputs = cfg.project_root() / cfg.load().get("outputs_dir", "outputs")
+        own = getattr(self, "name", None)
+
+        def taken(candidate: str) -> bool:
+            if candidate == own:
+                return False
+            try:
+                if (outputs / candidate).exists():
+                    return True
+                return conn is not None and conn.execute(
+                    "SELECT 1 FROM experiments WHERE name=? AND id != ? LIMIT 1",
+                    (candidate, self.id)).fetchone() is not None
+            except Exception as e:
+                debug_log(f"naming: collision check failed: {e}")
+                return False
+        return prev, taken, varying
+
+    def _rename(self, new_name: str, quiet: bool = False, chips: list | None = None):
         """Update name in memory and DB (called after auto-capture fills params).
 
         Also renames the output folder on disk and updates artifact paths.
         """
         if new_name == self.name:
             return
-        old_name = self.name
-        self.name = new_name
-        with get_db() as conn:
+        conn = get_db()
+        # Take the write lock before checking the name is free, as _save does:
+        # array tasks rename at the same moment, once their args are parsed.
+        # Inside batched_writes() a transaction is already open; check without it.
+        if not conn.in_transaction:
+            _flush_live_runs()
+        locked = not conn.in_transaction
+        try:
+            if locked:
+                conn.execute("BEGIN IMMEDIATE")
+            new_name = self._settle_unique_name(conn, new_name)
+            if chips is not None:
+                self._write_params(conn, {"_name_chips": chips})
+            if new_name == self.name:
+                conn.commit()
+                return
+            old_name = self.name
+            self.name = new_name
             conn.execute("UPDATE experiments SET name=? WHERE id=?", (new_name, self.id))
             moved = rename_output_folder(conn, self.id, old_name, new_name)
             conn.commit()
+        except Exception:
+            if locked:
+                conn.rollback()
+            raise
         if moved:
             self._output_dir = moved
         if not quiet:
             print(f"[exptrack] -> {self.name}", file=sys.stderr)
+
+    def _settle_output_folder(self):
+        """Give the output folder the run's final name, now that nothing holds
+        it open.
+
+        A rename while the run's own logs are open in the folder is refused on
+        Windows, so the run kept its first folder (`..._seed1_982b`) under its
+        final name (`..._seed1_modelresnet_982b`): the name the list shows led
+        to a folder that did not exist. `exptrack run` calls this once its log
+        files are closed. A folder outside the outputs dir, or a name another
+        folder already has, is left where it is.
+        """
+        try:
+            cur = Path(self._output_dir) if getattr(self, "_output_dir", "") else None
+            if cur is None or cur.name == self.name or not cur.is_dir():
+                return
+            outputs = cfg.project_root() / cfg.load().get("outputs_dir", "outputs")
+            if cur.parent.resolve() != outputs.resolve():
+                return
+            conn = get_db()
+            moved = rename_output_folder(conn, self.id, cur.name, self.name)
+            conn.commit()
+            if moved:
+                self._output_dir = moved
+        except Exception as e:
+            debug_log(f"could not settle output folder for {self.id}: {e}")
 
     # ── Params ────────────────────────────────────────────────────────────────
 
@@ -1068,14 +1232,14 @@ class Experiment:
             return
         fval = float(value)
         if not math.isfinite(fval):
-            print(f"[exptrack] warning: metric '{key}' has non-finite value: {fval} — skipping",
+            print(f"[exptrack] warning: metric '{key}' has non-finite value: {fval} - skipping",
                   file=sys.stderr)
             self._tick_commit_window()   # same as an all-non-finite log_metrics
             return
         if not self._keep_metric_point(key):
             self._tick_commit_window()
             return
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = now_iso()
         node_id = _active_session_node(self)
         # NB: `conn = get_db()`, not `with get_db() as conn:` — sqlite3's
         # connection context manager commits on exit, which would defeat both
@@ -1096,13 +1260,13 @@ class Experiment:
             print("[exptrack] warning: logging metrics after experiment finished",
                   file=sys.stderr)
             return
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = now_iso()
         node_id = _active_session_node(self)
         finite_metrics = {}
         for k, v in metrics.items():
             fv = float(v)
             if not math.isfinite(fv):
-                print(f"[exptrack] warning: metric '{k}' has non-finite value: {fv} — skipping",
+                print(f"[exptrack] warning: metric '{k}' has non-finite value: {fv} - skipping",
                       file=sys.stderr)
                 continue
             # Per key, not once for the dict: each key carries its own count, so
@@ -1250,7 +1414,7 @@ class Experiment:
                 UPDATE experiments
                 SET status=?, updated_at=?, duration_s=?, name=?
                 WHERE id=?
-            """, (status, datetime.now(timezone.utc).isoformat(), self.duration_s, self.name, self.id))
+            """, (status, now_iso(), self.duration_s, self.name, self.id))
             conn.commit()
         m, s = divmod(self.duration_s, 60)
         icon = "done" if status == "done" else "FAILED"
@@ -1328,7 +1492,8 @@ class Experiment:
         diff = diff_runs(conn, prev["id"], self.id)
         line = format_run_delta(diff, prev)
         if line:
-            print(f"[exptrack] {line}", file=sys.stderr)
+            from .._console import spell_for
+            print(spell_for(f"[exptrack] {line}", sys.stderr), file=sys.stderr)
 
     def fail(self, error: str = "", traceback: str | None = None,
              interrupted: bool = False):
@@ -1391,7 +1556,7 @@ class Experiment:
         if seq is None:
             self._timeline_seq += 1
             seq = self._timeline_seq
-        ts = datetime.now(timezone.utc).isoformat()
+        ts = now_iso()
         conn = get_db()
         conn.execute(
             """INSERT INTO timeline
@@ -1444,30 +1609,6 @@ class Experiment:
         if not label:
             label = f"[{category}] {p.name}"
         self.log_artifact(str(p), label=label)
-
-    def get_variable_context(self, at_seq: int | None = None) -> dict:
-        """
-        Reconstruct the variable state at a given timeline seq by walking
-        backward through var_set events.  If at_seq is None, returns the
-        current (latest) state.
-        """
-        where = "WHERE exp_id=? AND event_type='var_set'"
-        params: list = [self.id]
-        if at_seq is not None:
-            where += " AND seq <= ?"
-            params.append(at_seq)
-        with get_db() as conn:
-            rows = conn.execute(
-                f"""SELECT key, value FROM timeline {where}
-                    ORDER BY seq DESC""",
-                params,
-            ).fetchall()
-        # Latest value per key (first seen wins since DESC order)
-        ctx: dict = {}
-        for r in rows:
-            if r["key"] not in ctx:
-                ctx[r["key"]] = json.loads(r["value"]) if r["value"] else None
-        return ctx
 
     def __enter__(self):
         return self

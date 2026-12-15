@@ -573,12 +573,29 @@ def cmd_run_finish(args):
     m, s = divmod(duration, 60)
     print(f"[exptrack] done: {exp_row['name']}  ({int(m)}m {s:.0f}s)", file=sys.stderr)
 
-    # Fire finish plugins
-    from ..plugins import make_exp_proxy
-    from ..plugins import registry as plugin_reg
-    plugin_reg.load_from_config(cfg.load())
-    plugin_reg.on_finish(make_exp_proxy(conn, exp_id, status="done",
-                                        duration_s=duration))
+    fire_end_plugins(conn, exp_id, "done", duration)
+
+
+def fire_end_plugins(conn, exp_id: str, status: str, duration_s,
+                     error: str | None = None) -> None:
+    """Fire `on_finish` (status done) or `on_fail` for a run ended from the CLI.
+
+    The one path for `run-finish`, `run-fail` and `finish`, which have no live
+    `Experiment` to hand plugins. `run-fail` used to fire nothing, so a
+    plugin like github_sync never heard about a shell-script failure. A plugin
+    failure must not change the command's outcome — the run is already ended.
+    """
+    try:
+        from ..plugins import make_exp_proxy
+        from ..plugins import registry as plugin_reg
+        plugin_reg.load_from_config(cfg.load())
+        proxy = make_exp_proxy(conn, exp_id, status=status, duration_s=duration_s)
+        if status == "failed":
+            plugin_reg.on_fail(proxy, error or "")
+        else:
+            plugin_reg.on_finish(proxy)
+    except Exception as e:
+        print(f"[exptrack] warning: plugin hooks failed: {e}", file=sys.stderr)
 
 
 def cmd_run_fail(args):
@@ -603,6 +620,7 @@ def cmd_run_fail(args):
             UPDATE experiments SET status='failed', updated_at=?, duration_s=? WHERE id=?
         """, (now, duration, exp_row["id"]))
     print(f"[exptrack] FAILED: {exp_row['name']}  -- {reason}", file=sys.stderr)
+    fire_end_plugins(conn, exp_row["id"], "failed", duration, error=reason)
 
 
 def cmd_log_metric(args):

@@ -297,12 +297,6 @@
   .cmd-modified:hover { text-decoration: underline; }
 
   /* ── Command templates ({{var}}) ──────────────────────────────────────── */
-  .cmd-tpl-badge {
-    font-family: 'SFMono-Regular', 'Consolas', 'Menlo', monospace;
-    font-size: 10px; font-weight: 700; line-height: 1;
-    color: var(--blue); border: 1px solid var(--blue);
-    border-radius: 3px; padding: 2px 4px; letter-spacing: -1px;
-  }
   .cmd-vars {
     display: flex; flex-wrap: wrap; gap: 6px 10px;
     padding: 8px 12px; background: rgba(44,90,160,0.04);

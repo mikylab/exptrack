@@ -22,7 +22,7 @@ exptrack ui        # open the web dashboard
 
 ## Dashboard
 
-<img alt="exptrack dashboard — experiment list grouped by script, with tags, studies, and metric sparklines" src="docs/images/dashboard.png" />
+<img alt="exptrack dashboard — the run list grouped by script, with the studies and tags panel on the left and the search box as the filter" src="docs/images/dashboard.png" />
 
 Filter, compare, tag, and explore experiments from a local web UI. Runs on localhost with no accounts or internet needed. Runs group by script by default, so a burst of near-identical attempts reads as one block instead of a flat list.
 
@@ -38,7 +38,7 @@ Every run's detail view opens with **what changed** since the last run of the sa
 
 The **Charts** tab plots every logged metric with linear/log scales, typed axis bounds, and a display-only smoothing slider (the raw series stays visible behind it). Charts on a live run update in place every 5 seconds without resetting your tab, zoom, or metric pick.
 
-<img alt="Charts tab — a training loss curve with axis-range controls and a smoothing slider" src="docs/images/dashboard-charts.png" />
+<img alt="Charts tab — a validation-accuracy curve with a smoothing slider, Axes… for ranges, PNG and Copy" src="docs/images/dashboard-charts.png" />
 
 ---
 
@@ -82,18 +82,17 @@ exptrack run train.py --lr 0.01 --epochs 20
 
 Your script needs no modifications. exptrack captures argparse parameters, git state, code changes, and `plt.savefig()` artifacts automatically.
 
-To log metrics, use the injected `__exptrack__` global:
+To log metrics, import exptrack and log to whichever run is active:
 
 ```python
-# Available only under `exptrack run`, no imports needed
-exp = globals().get("__exptrack__")
+import exptrack
+
 for epoch in range(epochs):
     loss, acc = train(...)
-    if exp:
-        exp.log_metrics({"loss": loss, "accuracy": acc}, step=epoch)
+    exptrack.log_metrics({"loss": loss, "accuracy": acc}, step=epoch)
 ```
 
-The script still works with plain `python train.py`. The metrics lines are skipped when `exp` is `None`.
+The script still works with plain `python train.py`: with no run active, the call prints a one-line warning and logs nothing. (Scripts that must run without exptrack installed can use the injected `__exptrack__` global instead: `exp = globals().get("__exptrack__")`, then `if exp: exp.log_metrics(...)`.)
 
 ### 2. Jupyter notebook
 
@@ -268,7 +267,7 @@ with Experiment(params={"lr": 0.01, "optimizer": "adam"}) as exp:
 | **Artifacts** | `plt.savefig` + new files | `plt.savefig` | You log them | You log them |
 | **Status** | Automatic (done/failed) | You call `done()` | You call `run-finish` | Automatic with `with` |
 
-Metrics always need explicit logging. exptrack captures what you ran and how your code changed, but it can't decide which numbers matter to you.
+**Metrics** under `exptrack run` come from what the script already reports: lines it prints like `epoch 3 loss=0.08 val_acc=0.96`, a `results.json` it writes, or TensorBoard scalars. Anything else needs `exptrack.log_metric(...)`, which always wins over a printed value for the same key.
 
 ---
 
@@ -280,12 +279,14 @@ exptrack ls                        # last 20 experiments
 exptrack show <id>                 # full details
 exptrack diff <id>                 # colorized git diff
 exptrack compare <id1> <id2>       # side-by-side comparison
-exptrack history <id>              # param/metric change history
+exptrack history <notebook> [id]   # notebook cell history
 exptrack timeline <id>             # chronological event log
 
 # Tag, annotate, and organize
 exptrack tag <id> baseline
 exptrack note <id> "tried higher dropout, worse results"
+exptrack note --last "lr too high, diverged"   # the run that just ended
+exptrack recap --since 7d --format md         # this week, per script, ready to paste
 exptrack study <id> ablation-v2    # group into a study
 exptrack stage <id> 1 train        # assign a numbered stage
 
@@ -296,7 +297,10 @@ exptrack export <id> --format csv  # CSV
 exptrack export --all --format md  # bulk export
 
 # Clean up and maintenance
-exptrack rm <id>                   # delete one run
+exptrack tidy                      # what looks safe to clean up, and why (changes nothing)
+exptrack tidy --apply all          # move those runs to the Trash; restore-run undoes it
+exptrack tidy --empty-trash        # delete what has sat in the Trash over 30 days
+exptrack rm <id>                   # move one run to the Trash (--permanent to delete)
 exptrack clean                     # bulk-delete all failed runs
 exptrack compact                   # strip git diffs to save space
 exptrack backup                    # backup the database
@@ -326,7 +330,7 @@ exptrack ui --no-auth        # no token at all — local, trusted machines only
 
 `exptrack ui start` detaches the server, so it does not cost you a terminal and it
 survives an SSH disconnect. Starting it when one is already running is success, not
-an error. `exptrack ui-stop` still works as a deprecated alias for `exptrack ui stop`.
+an error.
 
 - **Experiment list** grouped by script (or study, branch, commit, day), with status filters, search, sparkline charts, and customizable columns — including any captured parameter as a sortable column, one click to add the ones that actually vary between runs
 - **Run page** in four tabs — **Overview** (what changed vs the previous run, metrics, notes, params, reproduce command), **Charts**, **Files** (images, data files, artifacts) and **Code** (timeline, uncommitted diff, captured source, environment) — with **⫼ Split** to read two side by side, a **Run failed** traceback panel, and one Export menu with Copy beside every format

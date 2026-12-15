@@ -163,6 +163,7 @@ def api_bulk_export(conn, body: dict) -> dict | list:
         READABLE_FORMATS,
         build_runs_summary,
         markdown_to_html,
+        parse_skip,
         render_runs,
     )
     from exptrack.core.queries import (
@@ -191,13 +192,15 @@ def api_bulk_export(conn, body: dict) -> dict | list:
         return {"format": fmt, "content": format_export_csv(batch, delimiter=delimiter)}
     # `patch: false` is Copy — each run's patch is left to Export .patch.
     patch = body.get("patch", True) is not False
+    # `skip`: sections left out of each run's report (Settings → Display).
+    skip = parse_skip(body.get("skip"))
     if fmt == "markdown":
         md = render_runs(batch, "markdown", patch=patch, summary=summary,
-                         summary_only=summary_only)
+                         summary_only=summary_only, skip=skip)
         return {"format": "markdown", "content": md, "html": markdown_to_html(md)}
     elif fmt in ("text", "html"):
         return {"format": fmt, "content": render_runs(batch, fmt, patch=patch, summary=summary,
-                                                      summary_only=summary_only)}
+                                                      summary_only=summary_only, skip=skip)}
     else:
         return batch
 

@@ -114,29 +114,13 @@ def _compact_preview(conn, exp_ids: list, do_diff: bool, do_cells: bool,
                 + (f" +{len(files) - 3} more" if len(files) > 3 else "") + ")")
 
     if do_cells:
-        placeholders = ",".join("?" * len(exp_ids))
+        from exptrack.core.storage import preview_cell_source_compact
         try:
-            row = conn.execute(f"""
-                SELECT COALESCE(SUM(LENGTH(cl.source)), 0) as sz,
-                       COUNT(*) as cnt
-                FROM cell_lineage cl
-                WHERE cl.source IS NOT NULL AND LENGTH(cl.source) > 0
-                AND cl.cell_hash IN (
-                    SELECT DISTINCT cell_hash FROM timeline
-                    WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-                )
-                AND cl.cell_hash NOT IN (
-                    SELECT DISTINCT t.cell_hash FROM timeline t
-                    WHERE t.exp_id NOT IN ({placeholders})
-                      AND t.cell_hash IS NOT NULL
-                      AND t.source_diff IS NOT NULL
-                )
-            """, exp_ids + exp_ids).fetchone()
-            sz = row["sz"] if row else 0
-            cnt = row["cnt"] if row else 0
-            if sz:
-                total_bytes += sz
-                will_remove.append(f"Cell source code ({fmt_bytes(sz)}, {cnt} cell(s))")
+            st = preview_cell_source_compact(conn, exp_ids)
+            if st["bytes"]:
+                total_bytes += st["bytes"]
+                will_remove.append(f"Cell source code ({fmt_bytes(st['bytes'])}, "
+                                   f"{st['cells']} cell(s))")
         except Exception as e:
             print(f"[exptrack] warning: cell-source compact preview query failed: {e}",
                   file=sys.stderr)
@@ -160,55 +144,16 @@ def _compact_preview(conn, exp_ids: list, do_diff: bool, do_cells: bool,
 
 
 def _compact_cell_sources(conn, exp_ids: list) -> int:
-    """Strip cell_lineage.source for cells that no longer need source text.
+    """Freed bytes from `storage.compact_cell_sources` (the one implementation).
 
-    Sets source to '' (empty string) since the column has NOT NULL constraint.
-    A cell is safe to strip when ALL experiments referencing it either:
-      - are in the current compact batch, OR
-      - have already had their timeline source_diff stripped (compacted)
+    The CLI and this route kept separate copies with different "still in use"
+    rules (and the CLI's wrote NULL into a NOT NULL column, freeing nothing).
     """
-    if not exp_ids:
-        return 0
-    placeholders = ",".join("?" * len(exp_ids))
-    # Find cells used by target experiments, excluding cells still needed
-    # by other non-compacted experiments
-    query = f"""
-        SELECT COALESCE(SUM(LENGTH(cl.source)), 0) as sz
-        FROM cell_lineage cl
-        WHERE cl.source IS NOT NULL AND LENGTH(cl.source) > 0
-        AND cl.cell_hash IN (
-            SELECT DISTINCT cell_hash FROM timeline
-            WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-        )
-        AND cl.cell_hash NOT IN (
-            SELECT DISTINCT t.cell_hash FROM timeline t
-            WHERE t.exp_id NOT IN ({placeholders})
-              AND t.cell_hash IS NOT NULL
-              AND t.source_diff IS NOT NULL
-        )
-    """
-    update_query = f"""
-        UPDATE cell_lineage SET source = ''
-        WHERE source IS NOT NULL AND LENGTH(source) > 0
-        AND cell_hash IN (
-            SELECT DISTINCT cell_hash FROM timeline
-            WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-        )
-        AND cell_hash NOT IN (
-            SELECT DISTINCT t.cell_hash FROM timeline t
-            WHERE t.exp_id NOT IN ({placeholders})
-              AND t.cell_hash IS NOT NULL
-              AND t.source_diff IS NOT NULL
-        )
-    """
+    from exptrack.core.storage import compact_cell_sources
     try:
-        size_row = conn.execute(query, exp_ids + exp_ids).fetchone()
-        freed = size_row["sz"] if size_row else 0
-        if freed:
-            conn.execute(update_query, exp_ids + exp_ids)
-            conn.commit()
-        return freed
-    except Exception:
+        return compact_cell_sources(conn, exp_ids)["bytes"]
+    except Exception as e:
+        print(f"[exptrack] warning: cell-source compact failed: {e}", file=sys.stderr)
         return 0
 
 

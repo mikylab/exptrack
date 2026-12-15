@@ -58,7 +58,19 @@ exptrack run train.py --lr 0.01 --epochs 100 --resume --ckpt model.pt
 
 ## `exptrack run` vs Python API
 
-With `exptrack run train.py`, params and artifacts are captured automatically — you just need `exp = globals().get("__exptrack__")` to log metrics. With the Python API, you manage the full lifecycle yourself. Use `exptrack run` for minimal changes; use the API when you want full control.
+With `exptrack run train.py`, params and artifacts are captured automatically — you just need `import exptrack; exptrack.log_metric("loss", loss, step=epoch)` to log metrics (it logs to the active run, and warns and does nothing when there is none). With the Python API, you manage the full lifecycle yourself. Use `exptrack run` for minimal changes; use the API when you want full control.
+
+## Per-run output paths
+
+```python
+import exptrack
+torch.save(model, exptrack.output_path("model.pt"))
+```
+
+`exptrack.output_path(name)` returns a path inside the active run's own output
+folder (creating any subfolder, e.g. `"ckpt/model.pt"`), so each run keeps its
+own file instead of overwriting the previous run's `outputs/model.pt`. With no
+run active it returns `name` unchanged, so the script still works untracked.
 
 ## Properties
 
@@ -107,7 +119,7 @@ Experiment(name=None, params=None, tags=None, notes="", script=None,
            command=None, thin_every=None)
 ```
 
-`name` — omit it and exptrack generates one (`Jul28_train__lr0.01__2aac1081`)
+`name` — omit it and exptrack generates one (`12.10.26_train_lr0.01_2aac`)
 and flags the run as auto-named, so the dashboard's **Needs naming** filter can
 find it later. `thin_every=N` stores every Nth metric point for this run,
 overriding the `metric_keep_every` config default. `command` records the real

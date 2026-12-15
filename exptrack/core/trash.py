@@ -111,7 +111,7 @@ def _trashed_node_groups(conn) -> list[dict[str, Any]]:
     on its own restores nothing visible, so the view says to restore the session
     instead."""
     try:
-        from ..sessions.manager import list_all_trashed_nodes
+        from ..sessions.lifecycle import list_all_trashed_nodes
         nodes = list_all_trashed_nodes(conn)
     except Exception:
         return []
@@ -148,7 +148,7 @@ def _trashed_whole_sessions(conn) -> list[dict[str, Any]]:
     """Soft-deleted *whole* sessions (distinct from trashed individual nodes).
     Restoring one brings the entire session back; purging hard-deletes it."""
     try:
-        from ..sessions.manager import list_trashed_sessions
+        from ..sessions.lifecycle import list_trashed_sessions
         return list_trashed_sessions(conn)
     except Exception:
         return []

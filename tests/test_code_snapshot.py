@@ -9,8 +9,8 @@ from exptrack.core.db import get_code_snapshot, get_db
 
 def test_script_source_snapshotted(tmp_project):
     """capture_script_snapshot stores the full script source, content-addressed."""
-    from exptrack.capture.script_tracking import capture_script_snapshot
     from exptrack.core import Experiment
+    from exptrack.core.script_snapshot import capture_script_snapshot
 
     script = tmp_project / "train.py"
     script.write_text("lr = 0.01\nprint('train')\n")
@@ -31,8 +31,8 @@ def test_script_source_snapshotted(tmp_project):
 
 def test_snapshot_dedups_across_runs(tmp_project):
     """Two runs of the same unchanged script store one snapshot row."""
-    from exptrack.capture.script_tracking import capture_script_snapshot
     from exptrack.core import Experiment
+    from exptrack.core.script_snapshot import capture_script_snapshot
 
     script = tmp_project / "train.py"
     script.write_text("x = 1\n")
@@ -49,8 +49,8 @@ def test_snapshot_dedups_across_runs(tmp_project):
 
 def test_ipynb_never_snapshotted(tmp_project):
     """A .ipynb path is never stored as a code snapshot (design constraint)."""
-    from exptrack.capture.script_tracking import capture_script_snapshot
     from exptrack.core import Experiment
+    from exptrack.core.script_snapshot import capture_script_snapshot
 
     nb = tmp_project / "explore.ipynb"
     nb.write_text('{"cells": []}\n')
@@ -125,7 +125,7 @@ def test_script_git_calls_are_non_interactive(tmp_project, monkeypatch):
             calls.append(kw)
         return real_run(cmd, *a, **kw)
 
-    monkeypatch.setattr(ss.subprocess, "run", spy)
+    monkeypatch.setattr(subprocess, "run", spy)  # reached via core.git._run_git
 
     tmp_path = tmp_project  # already a git project via the fixture
     script = tmp_path / "train.py"

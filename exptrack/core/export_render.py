@@ -24,6 +24,7 @@ import re
 
 from .primary_metric import goal_for_key
 from .queries import (
+    PAIR_GRID_COLS,
     _fmt_duration,
     _md_cell,
     _md_code,
@@ -31,6 +32,7 @@ from .queries import (
     _md_value,
     export_metric_summaries,
     metric_table,
+    pair_grid,
     single_value_metrics,
 )
 from .utils import is_user_param_key, split_changed_lines
@@ -225,10 +227,14 @@ def format_export_text(data: dict, patch: bool = True) -> str:
     lines = [name, "=" * max(len(name), 3), "", *_text_fields(fields), ""]
     if data.get("notes"):
         lines += [*_section("Notes"), *(("  " + n).rstrip() for n in notes_plain(data["notes"])), ""]
-    for title, key in (("Parameters", "params"), ("Variables", "variables")):
+    for title, key, head in (("Parameters", "params", "Parameter"),
+                             ("Variables", "variables", "Name")):
         if data.get(key):
             lines += _section(title)
-            lines += _text_fields([(str(k), _md_value(v)) for k, v in data[key].items()])
+            grid, long_ = pair_grid([(str(k), _md_value(v)) for k, v in data[key].items()])
+            if grid:
+                lines += _text_table([head, "Value"] * PAIR_GRID_COLS, grid)
+            lines += _text_fields(long_)
             lines.append("")
     summaries = export_metric_summaries(data)
     if summaries:
@@ -803,7 +809,12 @@ def _run_layout_html(html: str, narrow_metrics: bool = False) -> str:
         sec = '<div class="sec"><h2>' + part + "</div>"
         # A Metrics table of single values is two columns wide, so it can sit
         # beside Parameters; the last/min/max form needs the full width.
-        if title.startswith(_NARROW_SECTIONS) or (title == "Metrics" and narrow_metrics):
+        # Parameters/Variables laid out three-across (queries.pair_grid) need
+        # the whole width; squeezed into half of it every cell wrapped.
+        grid = title in ("Parameters", "Variables") and \
+            len(re.findall(r"<th[\s>]", part.split("</tr>", 1)[0])) > 2
+        if (title.startswith(_NARROW_SECTIONS) and not grid) or \
+                (title == "Metrics" and narrow_metrics):
             group.append(sec)
         else:
             flush()
@@ -840,9 +851,57 @@ def export_bundle(md: str) -> dict:
 READABLE_FORMATS = ("markdown", "text", "html")
 
 
+# ── Choosing sections ───────────────────────────────────────────────────────
+#
+# Every readable export carried every section, and the package list alone made
+# a run's report several screens tall. The reader can now leave sections out:
+# the dashboard remembers a choice (packages off by default), the CLI takes
+# `--skip` and skips nothing unless asked. The renderers already omit a
+# section whose data is absent, so skipping is removing keys from a copy —
+# the run header is never one of them. JSON/CSV/params exports never skip.
+
+EXPORT_SECTIONS = ("notes", "params", "variables", "metrics", "artifacts",
+                   "environment", "packages", "timeline", "code")
+
+_SECTION_KEYS = {
+    "notes": ("notes",),
+    "params": ("params",),
+    "variables": ("variables",),
+    "metrics": ("metrics", "metrics_series"),
+    "artifacts": ("artifacts", "artifacts_summary"),
+    "environment": ("environment",),
+    "timeline": ("timeline_summary",),
+    "code": ("git_diff", "code_changes", "git_diff_status"),
+}
+
+
+def parse_skip(value) -> frozenset[str]:
+    """The known section ids in *value* (a comma list or a list); unknown or
+    blank ids are dropped, so a stale browser setting cannot break an export."""
+    if not value:
+        return frozenset()
+    parts = value.split(",") if isinstance(value, str) else value
+    return frozenset(p.strip().lower() for p in parts
+                     if isinstance(p, str) and p.strip().lower() in EXPORT_SECTIONS)
+
+
+def omit_sections(data: dict, skip) -> dict:
+    """A shallow copy of one run's export data without the *skip* sections."""
+    skip = parse_skip(skip)
+    if not skip:
+        return data
+    out = dict(data)
+    for section in skip:
+        for key in _SECTION_KEYS.get(section, ()):
+            out.pop(key, None)
+    if "packages" in skip and isinstance(out.get("environment"), dict):
+        out["environment"] = {k: v for k, v in out["environment"].items() if k != "packages"}
+    return out
+
+
 def render_runs(batch: list[dict], fmt: str, artifact_limit: int | None = None,
                 patch: bool = True, summary: dict | None = None,
-                summary_only: bool = False) -> str:
+                summary_only: bool = False, skip=None) -> str:
     """One or more runs' export data in a READABLE_FORMATS format.
 
     Runs are separated the way each format reads best: a rule in markdown, a
@@ -851,11 +910,12 @@ def render_runs(batch: list[dict], fmt: str, artifact_limit: int | None = None,
     OneNote. ``patch=False`` leaves each run's patch out (the dashboard's Copy).
     *summary* (from ``build_runs_summary``) leads the export when given;
     ``summary_only`` leaves the per-run reports out — an 87-run report printed
-    to 396 pages, and the first few were the ones read.
+    to 396 pages, and the first few were the ones read. *skip* leaves the
+    named sections (``EXPORT_SECTIONS``) out of each run's report.
     """
     from .queries import ARTIFACT_LIST_LIMIT, format_export_markdown
     limit = ARTIFACT_LIST_LIMIT if artifact_limit is None else artifact_limit
-    reports = [] if summary_only and summary else batch
+    reports = [] if summary_only and summary else [omit_sections(d, skip) for d in batch]
     follow = bool(reports)
     if fmt == "text":
         parts = ([_summary_text(summary)] if summary else []) + \
@@ -919,7 +979,10 @@ def _run_label(d: dict, varying: list[str] | None = None) -> str:
     from .naming import looks_auto_named
     rid = str(d.get("id", ""))[:8]
     name = str(d.get("name") or "")
-    if name and not looks_auto_named(name):
+    # The stored flag is the truth; the name's shape is only a guess, and the
+    # current shape (`…_a3f2`) is easy for a chosen name to resemble.
+    auto = d["name_is_auto"] if "name_is_auto" in d else looks_auto_named(name)
+    if name and not auto:
         return f"{name} ({rid})"
     params = d.get("params") or {}
     bits = [f"{k}={_md_value(params[k])}" for k in (varying or []) if k in params]
@@ -1061,5 +1124,16 @@ def _summary_text(s: dict) -> str:
     return "\n".join(out) + "\n"
 
 
-__all__ = ["READABLE_FORMATS", "build_runs_summary", "export_bundle", "format_comparison_markdown",
-           "format_export_text", "html_document", "markdown_to_html", "render_runs"]
+__all__ = [
+    "EXPORT_SECTIONS",
+    "READABLE_FORMATS",
+    "build_runs_summary",
+    "export_bundle",
+    "format_comparison_markdown",
+    "format_export_text",
+    "html_document",
+    "markdown_to_html",
+    "omit_sections",
+    "parse_skip",
+    "render_runs",
+]

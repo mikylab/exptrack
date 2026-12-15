@@ -36,6 +36,12 @@
 
   /* Header: name + one status line (the old summary bar, minus its counts) */
   .detail-title { min-width: 0; flex: 1 1 auto; }
+  .detail-name-chips { display: flex; flex-wrap: wrap; gap: 4px 6px; margin-top: 4px; }
+  .name-chip { display: inline-flex; align-items: baseline; gap: 4px; max-width: 100%;
+    padding: 1px 7px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+    font-size: var(--text-sm); line-height: 1.5; cursor: default; }
+  .name-chip-key { color: var(--muted); }
+  .name-chip-val { color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .detail-subtitle { display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; margin-top: 2px; }
   .detail-subtitle .sum-item { font-size: var(--text-xs); color: var(--muted); }
   .detail-subtitle .sum-item strong { color: var(--fg); }
@@ -97,6 +103,10 @@
   .error-panel-head { display: flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--status-danger, var(--red)); border-bottom: 1px solid var(--status-danger, var(--red)); }
   .error-panel-icon { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: var(--status-danger, var(--red)); color: #fff; font-size: 11px; line-height: 1; }
   .error-panel-head .copy-btn { margin-left: auto; }
+  .error-panel .tb-full, .error-panel.tb-open .tb-tail { display: none; }
+  .error-panel.tb-open .tb-full { display: block; }
+  .error-panel-more { margin: 0 12px 8px; padding: 2px 8px; font-size: 12px; background: none; border: 1px solid var(--border); border-radius: var(--radius-sm, 4px); color: var(--fg); cursor: pointer; }
+  .error-panel-more:hover { background: var(--code-bg); }
   .error-panel-note { padding: 0 12px 8px; font-size: 11px; color: var(--text-3, var(--muted)); }
   .error-panel-tb { margin: 0; padding: 10px 12px; font-family: var(--font-mono, 'IBM Plex Mono', monospace); font-size: 12px; line-height: 1.45; color: var(--text-1, var(--fg)); white-space: pre; overflow: auto; max-height: 360px; }
 
@@ -123,6 +133,8 @@
      strip reads as "against X: I changed these, and this happened". */
   .vs-head, .vs-row { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
   .vs-head .vs-prev-open { margin-left: 4px; }
+  .vs-prev-full { margin-left: 8px; color: var(--blue); font-size: 11.5px; text-decoration: none; white-space: nowrap; }
+  .vs-prev-full:hover { text-decoration: underline; }
   .vs-row-label { flex: none; width: 64px; font-size: 11px; color: var(--muted); }
   .vs-chip-primary { font-weight: 600; border-width: 2px; }
 

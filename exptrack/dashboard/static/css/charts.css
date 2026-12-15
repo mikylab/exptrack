@@ -73,7 +73,26 @@
   .chart-prune-status:empty { display: none; }
   .chart-prune-summary strong { color: var(--fg); }
   .chart-prune-target { outline: 2px dashed var(--border); outline-offset: 4px; border-radius: 4px; }
-  .chart-container { max-width: 700px; margin: 16px 0; }
+  /* The chart is what the tab is for: the full width, right under the one
+     row of controls. (It used to stop at 700px, half a wide window.) */
+  .chart-container { max-width: 100%; margin: 4px 0 16px; }
+  .chart-scale-bar[hidden] { display: none; }
+  .chart-smooth-inline { display: inline-flex; gap: 6px; align-items: center; }
+  .chart-smooth-inline input[type="range"] { width: 110px; accent-color: var(--accent); }
+  .chart-more { position: relative; }
+  .chart-more > summary { list-style: none; cursor: pointer; }
+  .chart-more > summary::-webkit-details-marker { display: none; }
+  .chart-more-menu {
+    position: absolute; right: 0; top: calc(100% + 4px); z-index: 20; min-width: 190px;
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 4px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.15); padding: 4px;
+  }
+  .chart-more-item {
+    display: block; width: 100%; text-align: left; font-family: inherit; font-size: 13px;
+    padding: 6px 10px; background: none; border: none; color: var(--fg); cursor: pointer;
+    border-radius: 3px;
+  }
+  .chart-more-item:hover, .chart-more-item:focus-visible { background: var(--code-bg); }
   .chart-empty {
     padding: 40px 20px; text-align: center;
     color: var(--muted); font-size: 14px;
