@@ -100,6 +100,8 @@ async function loadParamMatrix() {
     return;
   }
   _matrixData = data;
+  // A new run set: what the open sections drew is about the old one.
+  Object.values(MX_SECTIONS).forEach(sec => { sec.data = null; });
   // The selection survives closing the view, but the set analysed is whatever
   // the list is filtered to — so a pick must not outlive the rows it was made
   // against, or the bar's count and the ticked boxes disagree.
@@ -277,8 +279,8 @@ function renderParamMatrix() {
   // string, so an open panel is repainted below rather than assumed to survive.
   html += '<div id="mx-cmp-panel" class="mx-cmp-panel" style="display:none"></div>';
   // Ranking, progress and effects live below that: the same question at wider
-  // zoom. All collapsed by default and fetched on open — each needs a second
-  // pass over every run's metric points, and most visits want the table.
+  // zoom, each fetched when open. Effects and the Leaderboard start open (see
+  // MX_SECTIONS); the costlier progress and trade-off views wait to be asked.
   html += _mxSectionsHtml();
   html += _constantSection(d.constant || []);
 
@@ -486,9 +488,9 @@ function _matrixSummaryHtml(d) {
       ? _matrixSelected.size + ' run' + (_matrixSelected.size === 1 ? '' : 's') +
         ' ticked — <strong>Compare n here</strong> puts their settings and numbers ' +
         'side by side below, without leaving this view.'
-      : 'Tick two or more rows to compare them. The sections below the table ' +
-        'rank the set, trace whether the search is still paying, and summarize ' +
-        'what each value was worth — all closed until you open one.') +
+      : 'Tick two or more rows to compare them. Below the table: what each value ' +
+        'was worth and the leaderboard, then whether the search is still paying ' +
+        'and the metric trade-offs, which open on a click.') +
     '</p>';
 }
 
@@ -701,14 +703,16 @@ function openFromMatrix(id) {
 // opening them will tell them, which is how four collapsed sections became
 // four things to open rather than one to choose.
 const MX_SECTIONS = {
-  effects: {id: 'effects', label: 'Parameter effects',
+  // Effects and the Leaderboard start open: they are the answer a sweep is run
+  // for, and needing a click each to see them hid it behind two toggles.
+  effects: {id: 'effects', label: 'Parameter effects', open: true,
             desc: 'what each parameter was set to, and how the runs at each value scored',
             path: '/api/param-effects', loading: 'Summarizing…',
             fail: 'Could not summarize these runs.',
             body: () => ({group_by: _effectsGroupBy}),
             render: () => renderParamEffects(),
             destroy: () => _destroyEffectCharts()},
-  top: {id: 'top', label: 'Leaderboard', path: '/api/top-runs',
+  top: {id: 'top', label: 'Leaderboard', path: '/api/top-runs', open: true,
         desc: 'the best runs by the primary metric, with their settings',
         loading: 'Ranking…', fail: 'Could not rank these runs.',
         rankDependent: true,
@@ -770,16 +774,31 @@ function toggleMxSection(id) {
 async function loadMxSection(id) {
   const sec = _mxSection(id);
   if (!sec) return;
-  const host = _mxSectionHost(id);
-  if (host) host.innerHTML = '<div class="mx-empty">' + esc(sec.loading) + '</div>';
-  const data = await postApi(sec.path, Object.assign({
+  const body = Object.assign({
     ids: _matrixIds(),
     rank_by: _matrixRankBy,
     include_running: _matrixIncludeRunning,
     include_failed: _matrixIncludeFailed,
-  }, sec.body ? sec.body() : {}));
+  }, sec.body ? sec.body() : {});
+  // Only the newest request may paint. Sections open by default load on every
+  // rebuild of the view while they have no data, so a re-sort during the first
+  // load asked twice, and a slow answer for the previous run set could land
+  // after the current one and be drawn under the new rows.
+  const key = JSON.stringify(body);
+  const host = _mxSectionHost(id);
+  if (sec._inflight === key) {
+    if (host) host.innerHTML = '<div class="mx-empty">' + esc(sec.loading) + '</div>';
+    return;
+  }
+  sec._inflight = key;
+  const seq = (sec._seq = (sec._seq || 0) + 1);
+  if (host) host.innerHTML = '<div class="mx-empty">' + esc(sec.loading) + '</div>';
+  const data = await postApi(sec.path, body);
+  if (seq !== sec._seq) return;
+  sec._inflight = '';
+  const nowHost = _mxSectionHost(id);
   if (!data || data.error) {
-    if (host) host.innerHTML = '<div class="mx-empty">' +
+    if (nowHost) nowHost.innerHTML = '<div class="mx-empty">' +
       esc((data && data.error) || sec.fail) + '</div>';
     return;
   }
@@ -792,7 +811,9 @@ async function loadMxSection(id) {
 // redrawn rather than assumed to survive.
 function _renderOpenMxSections() {
   Object.values(MX_SECTIONS).forEach(sec => {
-    if (sec.open && sec.data) sec.render();
+    if (!sec.open) return;
+    if (sec.data) sec.render();
+    else loadMxSection(sec.id);
   });
 }
 
@@ -980,7 +1001,7 @@ function _drawProgressChart(d) {
   const canvas = document.getElementById('mx-prog-canvas');
   if (!canvas || typeof Chart === 'undefined') return;
   const labels = d.points.map(p => p.index + 1);
-  const accent = CHART_COLORS[0];
+  const accent = chartColor(0);
 
   _progressChart = new Chart(canvas.getContext('2d'), {
     type: 'line',
@@ -1160,7 +1181,7 @@ function _drawParetoChart(d) {
   if (!canvas || typeof Chart === 'undefined') return;
   const front = d.points.filter(p => p.frontier);
   const rest = d.points.filter(p => !p.frontier);
-  const accent = CHART_COLORS[0];
+  const accent = chartColor(0);
   const label = p => p.name;
 
   _paretoChart = new Chart(canvas.getContext('2d'), {
@@ -1650,7 +1671,7 @@ function _drawEffectChart(p, d, i) {
 
   const hi = _fxHighlightSet();
   const datasets = shown.map((g, gi) => {
-    const base = CHART_COLORS[gi % CHART_COLORS.length];
+    const base = chartColor(gi);
     const ds = {
       label: groupBy ? _fxSeriesLabel(d, groupBy, g) : 'each run',
       data: pts.filter(pt => groupOf(pt) === g).map(pt => ({

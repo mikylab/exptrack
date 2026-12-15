@@ -665,7 +665,7 @@ function _confExportPng(expId, m, labels, M, rowSum, colSum, total) {
   for (let j = 0; j < n; j++) {
     const cx = cellsX0 + j*cellW;
     svg += '<rect x="' + cx + '" y="' + (y0 + axisH) + '" width="' + cellW + '" height="' + colHeadH + '" fill="#f3f4f7" stroke="#dcdfe6"/>';
-    svg += '<text x="' + (cx + cellW/2) + '" y="' + (y0 + axisH + colHeadH/2 + 4) + '" text-anchor="middle" font-size="12" fill="#333">' + escx(_clip(labels[j], 14)) + '</text>';
+    svg += '<text x="' + (cx + cellW/2) + '" y="' + (y0 + axisH + colHeadH/2 + 4) + '" text-anchor="middle" font-size="12" fill="#333">' + escx(truncate(labels[j], 14)) + '</text>';
   }
   svg += '<rect x="' + (cellsX0 + n*cellW) + '" y="' + y0 + '" width="' + totalW + '" height="' + (axisH + colHeadH) + '" fill="#f3f4f7" stroke="#dcdfe6"/>';
   svg += '<text x="' + (cellsX0 + n*cellW + totalW/2) + '" y="' + (y0 + (axisH + colHeadH)/2 + 4) + '" text-anchor="middle" font-size="12" fill="#666">Total</text>';
@@ -677,7 +677,7 @@ function _confExportPng(expId, m, labels, M, rowSum, colSum, total) {
   for (let i = 0; i < n; i++) {
     const ry = cellsY0 + i*cellH;
     svg += '<rect x="' + (x0 + axisW) + '" y="' + ry + '" width="' + labelW + '" height="' + cellH + '" fill="#f3f4f7" stroke="#dcdfe6"/>';
-    svg += '<text x="' + (x0 + axisW + labelW/2) + '" y="' + (ry + cellH/2 + 4) + '" text-anchor="middle" font-size="12" fill="#333">' + escx(_clip(labels[i], 16)) + '</text>';
+    svg += '<text x="' + (x0 + axisW + labelW/2) + '" y="' + (ry + cellH/2 + 4) + '" text-anchor="middle" font-size="12" fill="#333">' + escx(truncate(labels[i], 16)) + '</text>';
     for (let j = 0; j < n; j++) {
       const cx = cellsX0 + j*cellW;
       const v = +M[i][j] || 0;
@@ -733,11 +733,6 @@ function _confExportPng(expId, m, labels, M, rowSum, colSum, total) {
   };
   img.onerror = () => { URL.revokeObjectURL(url); owlSay('PNG export failed.'); };
   img.src = url;
-}
-
-function _clip(s, max) {
-  s = String(s ?? '');
-  return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
 function confExport(expId, fmt) {

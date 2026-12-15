@@ -16,7 +16,7 @@ function _atLeast(truncated) { return truncated ? '≥ ' : ''; }
 function _dirFigures(files, bytes, truncated, singular) {
   const a = _atLeast(truncated);
   return a + files + ' ' + (singular && files === 1 ? 'file' : 'files') +
-         ', ' + a + _fmtBytes(bytes);
+         ', ' + a + fmtBytes(bytes);
 }
 
 function _dirTruncNote(truncated, maxFiles) {
@@ -111,7 +111,7 @@ function _sourceLossBulkHtml(p) {
 async function _saveRunSource(id) {
   const data = await api('/api/run-source/' + encodeURIComponent(id));
   if (!data || data.error || !data.files || !data.files.length) {
-    alert('No source captured for this run.');
+    toast('No source captured for this run.');
     return;
   }
   const body = data.files.length === 1
@@ -119,14 +119,6 @@ async function _saveRunSource(id) {
     : data.files.map(f => '# ── ' + f.label + ' ──\n' + f.content).join('\n\n');
   const safe = String(data.name || id).replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
   saveOrDownload(body, safe + '.py', 'text/x-python');
-}
-
-function _fmtBytes(n) {
-  if (!n) return '0 B';
-  if (n < 1024) return n + ' B';
-  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
-  if (n < 1024 * 1024 * 1024) return (n / 1024 / 1024).toFixed(1) + ' MB';
-  return (n / 1024 / 1024 / 1024).toFixed(2) + ' GB';
 }
 
 function _closeDeleteModal() {
@@ -176,11 +168,11 @@ async function deleteExp(id, name) {
   try {
     preview = await api('/api/experiment/' + encodeURIComponent(id) + '/delete-preview');
   } catch (e) {
-    alert('Could not load delete preview: ' + e);
+    toast('Could not load delete preview: ' + e);
     return;
   }
   if (preview && preview.error) {
-    alert('Could not load delete preview: ' + preview.error);
+    toast('Could not load delete preview: ' + preview.error);
     return;
   }
   _openDeleteModalSingle(id, name, preview);
@@ -205,7 +197,7 @@ function _openDeleteModalSingle(id, name, p) {
       '<div class="dc-scope-key">Artifacts</div>' +
         '<div class="dc-scope-val">' + p.artifacts_count +
           ' (' + p.artifacts_existing + ' file' + (p.artifacts_existing === 1 ? '' : 's') +
-          ' on disk, ' + _fmtBytes(p.artifact_bytes) +
+          ' on disk, ' + fmtBytes(p.artifact_bytes) +
           _sharedKeptNote(p.artifacts_shared) + ')</div>' +
       _outputDirRow(p) +
       _linkedDirsRows(p) +
@@ -224,14 +216,14 @@ function _openDeleteModalSingle(id, name, p) {
     sharedBytes: p.shared_bytes || 0,
     onTrash: async () => {
       const r = await postApi('/api/experiment/' + encodeURIComponent(id) + '/delete');
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       _afterMutation(id);
     },
     onPermanent: async (deleteFiles, deleteShared) => {
       const r = await postApi('/api/experiment/' + encodeURIComponent(id) + '/delete-permanent',
         { delete_files: !!deleteFiles, delete_shared_files: !!deleteShared });
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       _afterMutation(id);
       _reportFreedSpace(r);
@@ -259,10 +251,10 @@ async function sidebarBulkDelete() {
   try {
     preview = await postApi('/api/bulk-delete-preview', { ids });
   } catch (e) {
-    alert('Could not load delete preview: ' + e);
+    toast('Could not load delete preview: ' + e);
     return;
   }
-  if (preview && preview.error) { alert(preview.error); return; }
+  if (preview && preview.error) { toast(preview.error); return; }
   _openDeleteModalBulk(ids, preview);
 }
 
@@ -273,7 +265,7 @@ function _openDeleteModalBulk(ids, p) {
     '<div class="dc-bulk-item">' +
       '<div class="dc-bulk-name">' + esc(it.name || it.id) + '</div>' +
       '<div class="dc-bulk-meta">' + it.artifacts + ' art' +
-        (it.artifact_bytes ? ' · ' + _fmtBytes(it.artifact_bytes) : '') +
+        (it.artifact_bytes ? ' · ' + fmtBytes(it.artifact_bytes) : '') +
       '</div>' +
     '</div>').join('');
   const moreNote = (p.items || []).length > 50 ?
@@ -296,7 +288,7 @@ function _openDeleteModalBulk(ids, p) {
     sharedBytes: t.shared_bytes || 0,
     onTrash: async () => {
       const r = await postApi('/api/bulk-delete', { ids });
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       selectedIds.clear();
       _afterMutation('');
@@ -304,7 +296,7 @@ function _openDeleteModalBulk(ids, p) {
     onPermanent: async (deleteFiles, deleteShared) => {
       const r = await postApi('/api/bulk-delete-permanent',
         { ids, delete_files: !!deleteFiles, delete_shared_files: !!deleteShared });
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       selectedIds.clear();
       _afterMutation('');
@@ -372,9 +364,9 @@ function _renderDeleteModal(opts) {
 }
 
 function _afterMutation(id) {
-  if (typeof showWelcome === 'function') showWelcome();
-  if (typeof loadStats === 'function') loadStats();
-  if (typeof loadExperiments === 'function') loadExperiments();
+  showWelcome();
+  loadStats();
+  loadExperiments();
   _refreshTrashCount();
   if (document.body.classList.contains('trash-active')) loadTrashList();
 }
@@ -424,7 +416,7 @@ function closeTrashView() {
   // teardown undone (openTrashView hid #sessions-tab + dropped sessions-active);
   // toggleSessionsTab() re-shows it (it opens, since the class was removed).
   // Closing is a return, so it replaces `#trash` rather than adding an entry.
-  if (_trashReturnView === 'sessions' && typeof toggleSessionsTab === 'function') {
+  if (_trashReturnView === 'sessions') {
     _trashReturnView = null;
     toggleSessionsTab({replaceHash: true});
     return;
@@ -558,14 +550,13 @@ async function restoreSession(id) {
   if (r && r.ok) {
     owlSay('Session restored');
     if (document.body.classList.contains('trash-active')) loadTrashList();
-    if (typeof loadSessionsList === 'function') loadSessionsList();
+    loadSessionsList();
     // Re-render the open session so its header drops the "in Trash" tag.
-    if (typeof selectSession === 'function' &&
-        typeof _activeSessionId !== 'undefined' && _activeSessionId === id) {
+    if (typeof _activeSessionId !== 'undefined' && _activeSessionId === id) {
       selectSession(id);
     }
   } else {
-    alert('Could not restore session: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not restore session: ' + ((r && r.error) || 'unknown error'));
   }
 }
 
@@ -577,7 +568,7 @@ async function purgeSession(id, name) {
     owlSay('Session deleted forever');
     loadTrashList();
   } else {
-    alert('Could not delete session: ' + ((r && r.error) || 'unknown error'));
+    toast('Could not delete session: ' + ((r && r.error) || 'unknown error'));
   }
 }
 
@@ -685,23 +676,20 @@ function _renderTrashNodeSection(sessions, nodeTotal) {
 }
 
 function _fmtNodeTime(unixSecs) {
-  try {
-    if (typeof fmtTimeAgo === 'function') return fmtTimeAgo(unixSecs * 1000);
-    return new Date(unixSecs * 1000).toLocaleString();
-  } catch (e) { return ''; }
+  try { return fmtTimeAgo(unixSecs * 1000); } catch (e) { return ''; }
 }
 
 // Jump from a trashed-node row to its session in the Sessions tab. The trashed
 // node itself won't be in the (live) tree, so we just open the session.
 function openSessionsTabFor(sessionId) {
   closeTrashView();
-  if (typeof openSessionNode === 'function') openSessionNode(sessionId, null);
+  openSessionNode(sessionId, null);
 }
 
 // ── Session-node actions (call the existing per-session endpoints) ──────────
 async function restoreTrashNode(sid, nodeId) {
   const r = await postApi('/api/session/' + encodeURIComponent(sid) + '/restore-node', { node_id: nodeId });
-  if (!r || r.error) { alert('Could not restore node: ' + ((r && r.error) || 'unknown error')); return; }
+  if (!r || r.error) { toast('Could not restore node: ' + ((r && r.error) || 'unknown error')); return; }
   _afterNodeTrashMutation(sid);
 }
 
@@ -709,7 +697,7 @@ async function purgeTrashNode(sid, nodeId, label) {
   if (!confirm('Permanently delete "' + (label || nodeId) + '" and its trashed subtree?\n\n' +
     'This cannot be undone. Linked experiments are preserved; any attached plot files are moved to your OS Trash.')) return;
   const r = await postApi('/api/session/' + encodeURIComponent(sid) + '/purge-node', { node_id: nodeId });
-  if (!r || r.error) { alert('Could not delete node: ' + ((r && r.error) || 'unknown error')); return; }
+  if (!r || r.error) { toast('Could not delete node: ' + ((r && r.error) || 'unknown error')); return; }
   _reportTrashedImages(r.images);
   _afterNodeTrashMutation(sid);
 }
@@ -718,7 +706,7 @@ async function emptyTrashSession(sid, name) {
   if (!confirm('Permanently delete EVERY trashed node in session "' + (name || sid) + '"?\n\n' +
     'This cannot be undone. Linked experiments are preserved; any attached plot files are moved to your OS Trash.')) return;
   const r = await postApi('/api/session/' + encodeURIComponent(sid) + '/empty-trash', {});
-  if (!r || r.error) { alert('Could not empty trash: ' + ((r && r.error) || 'unknown error')); return; }
+  if (!r || r.error) { toast('Could not empty trash: ' + ((r && r.error) || 'unknown error')); return; }
   _reportTrashedImages(r.images);
   _afterNodeTrashMutation(sid);
 }
@@ -727,8 +715,8 @@ function _afterNodeTrashMutation(sid) {
   // The node trees may be showing; drop the cache so a later open re-fetches.
   if (typeof _treeCache === 'object' && _treeCache) delete _treeCache[sid];
   loadTrashList();
-  if (typeof loadStats === 'function') loadStats();
-  if (typeof loadSessionsList === 'function') loadSessionsList();
+  loadStats();
+  loadSessionsList();
 }
 
 // Surface how many by-reference plot files were moved to the OS Trash on purge.
@@ -737,20 +725,16 @@ function _reportTrashedImages(images) {
   const moved = (images.os_trash || 0) + (images.local_trash || 0);
   const failed = images.failed || 0;
   if (moved) {
-    alert('Moved ' + moved + ' attached plot file' + (moved === 1 ? '' : 's') + ' to your OS Trash' +
+    toast('Moved ' + moved + ' attached plot file' + (moved === 1 ? '' : 's') + ' to your OS Trash' +
       (failed ? ' (' + failed + ' could not be removed and were left in place).' : '.'));
   } else if (failed) {
-    alert(failed + ' attached plot file' + (failed === 1 ? '' : 's') + ' could not be removed and were left in place.');
+    toast(failed + ' attached plot file' + (failed === 1 ? '' : 's') + ' could not be removed and were left in place.');
   }
 }
 
 function _fmtTrashTime(iso) {
   if (!iso) return '';
-  try {
-    const d = new Date(iso);
-    if (typeof formatTimestamp === 'function') return formatTimestamp(iso);
-    return d.toLocaleString();
-  } catch (e) { return iso; }
+  return fmtDtFull(iso);
 }
 
 function _trashToggle(id, on) {
@@ -767,30 +751,30 @@ function _trashSelectAll(btn) {
 
 async function restoreExp(id) {
   const r = await postApi('/api/experiment/' + encodeURIComponent(id) + '/restore');
-  if (!r.ok) { alert(r.error || 'Failed'); return; }
+  if (!r.ok) { toast(r.error || 'Failed'); return; }
   _trashSelected.delete(id);
   await loadTrashList();
-  if (typeof loadStats === 'function') loadStats();
-  if (typeof loadExperiments === 'function') loadExperiments();
+  loadStats();
+  loadExperiments();
 }
 
 async function trashBulkRestore() {
   if (!_trashSelected.size) return;
   const ids = [..._trashSelected];
   const r = await postApi('/api/bulk-restore', { ids });
-  if (!r.ok) { alert(r.error || 'Failed'); return; }
+  if (!r.ok) { toast(r.error || 'Failed'); return; }
   _trashSelected.clear();
   await loadTrashList();
-  if (typeof loadStats === 'function') loadStats();
-  if (typeof loadExperiments === 'function') loadExperiments();
+  loadStats();
+  loadExperiments();
 }
 
 async function trashPermanent(id, name) {
   let preview;
   try {
     preview = await api('/api/experiment/' + encodeURIComponent(id) + '/delete-preview');
-  } catch (e) { alert('Preview failed: ' + e); return; }
-  if (preview && preview.error) { alert(preview.error); return; }
+  } catch (e) { toast('Preview failed: ' + e); return; }
+  if (preview && preview.error) { toast(preview.error); return; }
   _closeDeleteModal();
   // Render a permanent-only confirm (no Trash tab, since it's already trashed)
   _renderPermanentOnlyModal({
@@ -807,12 +791,12 @@ async function trashPermanent(id, name) {
     onPermanent: async (deleteFiles, deleteShared) => {
       const r = await postApi('/api/experiment/' + encodeURIComponent(id) + '/delete-permanent',
         { delete_files: !!deleteFiles, delete_shared_files: !!deleteShared });
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       _trashSelected.delete(id);
       await loadTrashList();
-      if (typeof loadStats === 'function') loadStats();
-      if (typeof loadExperiments === 'function') loadExperiments();
+      loadStats();
+      loadExperiments();
       _reportFreedSpace(r);
     },
   });
@@ -824,15 +808,15 @@ async function trashBulkPermanent() {
   let preview;
   try {
     preview = await postApi('/api/bulk-delete-preview', { ids });
-  } catch (e) { alert('Preview failed: ' + e); return; }
-  if (preview && preview.error) { alert(preview.error); return; }
+  } catch (e) { toast('Preview failed: ' + e); return; }
+  if (preview && preview.error) { toast(preview.error); return; }
   const t = preview.totals || {};
   const items = preview.items || [];
   const itemRows = items.slice(0, 50).map(it =>
     '<div class="dc-bulk-item">' +
       '<div class="dc-bulk-name">' + esc(it.name || it.id) + '</div>' +
       '<div class="dc-bulk-meta">' + it.artifacts + ' art' +
-        (it.artifact_bytes ? ' · ' + _fmtBytes(it.artifact_bytes) : '') +
+        (it.artifact_bytes ? ' · ' + fmtBytes(it.artifact_bytes) : '') +
       '</div>' +
     '</div>').join('');
   const moreNote = items.length > 50 ?
@@ -846,12 +830,12 @@ async function trashBulkPermanent() {
     onPermanent: async (deleteFiles, deleteShared) => {
       const r = await postApi('/api/bulk-delete-permanent',
         { ids, delete_files: !!deleteFiles, delete_shared_files: !!deleteShared });
-      if (!r.ok) { alert(r.error || 'Failed'); return; }
+      if (!r.ok) { toast(r.error || 'Failed'); return; }
       _closeDeleteModal();
       _trashSelected.clear();
       await loadTrashList();
-      if (typeof loadStats === 'function') loadStats();
-      if (typeof loadExperiments === 'function') loadExperiments();
+      loadStats();
+      loadExperiments();
       _reportFreedSpace(r);
     },
   });
@@ -883,7 +867,7 @@ function _sharedFilesHtml(files) {
     return '<div class="dc-shared-item">' +
       '<div class="dc-shared-path">' + esc(a.path || '') + '</div>' +
       '<div class="dc-shared-why">' + why +
-        (a.size_bytes ? ' \u00b7 ' + _fmtBytes(a.size_bytes) : '') + '</div>' +
+        (a.size_bytes ? ' \u00b7 ' + fmtBytes(a.size_bytes) : '') + '</div>' +
     '</div>';
   }).join('');
   const more = list.length > 20
@@ -909,7 +893,7 @@ function _sharedCheckboxHtml(count, bytes) {
   const others = one ? 'the other run' : 'the other runs';
   const keepHint = files + (one ? ' stays' : ' stay') + ' on disk for ' + others +
     '; this run\u2019s records go';
-  const delHint = (bytes ? _fmtBytes(bytes) + ' \u2014 ' : '') + others +
+  const delHint = (bytes ? fmtBytes(bytes) + ' \u2014 ' : '') + others +
     (one ? ' keeps its records but loses the file it points at'
          : ' keep their records but lose the files they point at') +
     '; still your system Trash, not <code>rm -rf</code>';
@@ -936,7 +920,7 @@ function _scopeGridHtml(p) {
       '<div class="dc-scope-key">Metrics</div><div class="dc-scope-val">' + p.metrics_count + '</div>' +
       '<div class="dc-scope-key">Params</div><div class="dc-scope-val">' + p.params_count + '</div>' +
       '<div class="dc-scope-key">Artifacts</div><div class="dc-scope-val">' + p.artifacts_count +
-        ' (' + p.artifacts_existing + ' on disk, ' + _fmtBytes(p.artifact_bytes) +
+        ' (' + p.artifacts_existing + ' on disk, ' + fmtBytes(p.artifact_bytes) +
         _sharedKeptNote(p.artifacts_shared) + ')</div>' +
       _outputDirRow(p) +
       _linkedDirsRows(p) +
@@ -970,7 +954,7 @@ function _scopeGridHtmlBulk(t) {
       '<div class="dc-scope-key">Metrics</div><div class="dc-scope-val">' + (t.metrics || 0) + '</div>' +
       '<div class="dc-scope-key">Params</div><div class="dc-scope-val">' + (t.params || 0) + '</div>' +
       '<div class="dc-scope-key">Artifacts</div><div class="dc-scope-val">' + (t.artifacts || 0) +
-        ' (' + (t.artifacts_existing || 0) + ' on disk, ' + _fmtBytes(t.artifact_bytes || 0) +
+        ' (' + (t.artifacts_existing || 0) + ' on disk, ' + fmtBytes(t.artifact_bytes || 0) +
         _sharedKeptNote(t.artifacts_shared) + ')</div>' +
       '<div class="dc-scope-key">Output dirs</div><div class="dc-scope-val">' + (t.output_dirs_existing || 0) +
         ' (' + _dirFigures(t.output_dir_files || 0, t.output_dir_bytes || 0,

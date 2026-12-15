@@ -80,3 +80,23 @@ def harden_stdio(redirected_utf8: bool = False) -> None:
             stream.reconfigure(errors="exptrack_ascii")
         except Exception:
             pass  # a stream we can't harden is one we must not crash on either
+
+
+def spell_for(text: str, stream) -> str:
+    """*text* as it should be written to *stream*: ASCII glyphs on a pipe that
+    is not UTF-8, unchanged otherwise.
+
+    The `exptrack_ascii` handler only fires for a glyph the encoding *lacks*.
+    cp1252 has `·` and `—`, so a piped `exptrack run` wrote them as the bytes
+    0xB7/0x97, and the reader on the other end — almost always UTF-8 — printed
+    `�` where the "vs prev" line's separators should be. A terminal decodes
+    its own codepage correctly; a pipe's reader is unknown, and ASCII is the
+    one spelling every reader agrees on.
+    """
+    try:
+        enc = (getattr(stream, "encoding", "") or "").lower().replace("-", "")
+        if enc in ("utf8", "utf8sig") or stream.isatty():
+            return text
+    except Exception:
+        return text
+    return "".join(_ASCII_FALLBACK.get(ch, ch) for ch in text)

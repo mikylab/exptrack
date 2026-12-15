@@ -211,3 +211,115 @@ def test_fix_perms_is_reachable_from_the_cli():
     assert "fix-perms" in _DISPATCH
     args = _build_parser().parse_args(["fix-perms"])
     assert args._subcmd == "fix-perms"
+
+
+# ---------------------------------------------------------------------------
+# name-keys
+# ---------------------------------------------------------------------------
+
+def _name_keys(script="", keys=None, clear=False):
+    from exptrack.cli.mutate_cmds import cmd_name_keys
+    return _capture_output(cmd_name_keys,
+                           SimpleNamespace(script=script, keys=keys or [], clear=clear))
+
+
+def test_name_keys_set_show_clear(tmp_project):
+    from exptrack import config as cfg
+
+    _name_keys("train.py", ["lambda", "data_dir"])
+    stored = json.loads(cfg.config_path().read_text(encoding="utf-8"))
+    assert stored["naming"]["keys_by_script"] == {"train.py": ["lambda", "data_dir"]}
+    out, _ = _name_keys("train.py")
+    assert "lambda" in out and "data_dir" in out
+    out, _ = _name_keys()
+    assert "train.py" in out
+    _name_keys("train.py", clear=True)
+    cfg.reload()
+    assert cfg.load()["naming"]["keys_by_script"] == {}
+
+
+def test_name_keys_rejects_outside_absolute(tmp_project):
+    import pytest
+    with pytest.raises(SystemExit) as e:
+        _name_keys("C:/elsewhere/x.py" if sys.platform == "win32" else "/elsewhere/x.py", ["lr"])
+    assert e.value.code != 0
+
+
+def test_name_keys_relative_normalised(tmp_project):
+    from exptrack import config as cfg
+    _name_keys("./scripts/train.py", ["lr"])
+    cfg.reload()
+    assert cfg.load()["naming"]["keys_by_script"] == {"scripts/train.py": ["lr"]}
+
+
+def test_show_prints_why_a_run_failed(tmp_project):
+    """A failed run's page says what broke: the end of the traceback, not
+    only `status=failed` with the error left in stderr.log."""
+    from exptrack.cli.inspect_cmds import cmd_show
+    from exptrack.core import Experiment
+
+    exp = Experiment(script="train.py")
+    tb = ("Traceback (most recent call last):\n"
+          '  File "train.py", line 10, in <module>\n'
+          "    raise RuntimeError('loss went nan lol')\n"
+          "RuntimeError: loss went nan lol\n")
+    exp.fail("loss went nan lol", traceback=tb)
+    out, _ = _capture_output(cmd_show, SimpleNamespace(id=exp.id))
+    assert "Error" in out
+    assert "RuntimeError: loss went nan lol" in out
+    assert 'line 10' in out
+
+
+def test_show_says_interrupted_not_crashed(tmp_project):
+    from exptrack.cli.inspect_cmds import cmd_show
+    from exptrack.core import Experiment
+
+    exp = Experiment(script="train.py")
+    exp.fail("KeyboardInterrupt", interrupted=True)
+    out, _ = _capture_output(cmd_show, SimpleNamespace(id=exp.id))
+    assert "Interrupted" in out
+
+
+def test_show_done_run_has_no_error_section(tmp_project):
+    from exptrack.cli.inspect_cmds import cmd_show
+    from exptrack.core import Experiment
+
+    exp = Experiment(script="train.py"); exp.finish()
+    out, _ = _capture_output(cmd_show, SimpleNamespace(id=exp.id))
+    assert "-- Error" not in out
+
+
+def test_md_is_accepted_for_markdown():
+    from exptrack.cli.main import _build_parser
+    p = _build_parser()
+    assert p.parse_args(["export", "abc", "--format", "md"]).format == "markdown"
+    assert p.parse_args(["compare", "a", "b", "--format", "md"]).format == "markdown"
+
+
+def test_history_without_a_notebook_lists_what_it_has(tmp_project):
+    from exptrack import config as cfg
+    from exptrack.cli.inspect_cmds import cmd_history
+    from exptrack.cli.main import _build_parser
+
+    args = _build_parser().parse_args(["history"])
+    (cfg.project_root() / ".exptrack" / "notebook_history" / "explore").mkdir(parents=True)
+    out, _ = _capture_output(cmd_history, args)
+    assert "explore" in out
+
+
+def test_vs_reference_takes_run_ids(tmp_project):
+    from exptrack.cli.inspect_cmds import cmd_vs_reference
+    from exptrack.cli.main import _build_parser
+    from exptrack.core import Experiment, get_db
+    from exptrack.core.reference import set_reference
+
+    runs = []
+    for v in (0.5, 0.6, 0.7):
+        e = Experiment(script="train.py"); e.log_metric("acc", v); e.finish()
+        runs.append(e)
+    conn = get_db()
+    set_reference(conn, runs[0].id); conn.commit()
+    args = _build_parser().parse_args(["vs-reference", runs[2].id[:8]])
+    out, _ = _capture_output(cmd_vs_reference, args)
+    assert runs[2].name[:32] in out
+    assert runs[1].name[:32] not in out

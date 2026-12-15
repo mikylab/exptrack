@@ -93,11 +93,15 @@ def _git_status(*cmd) -> tuple[bool, str]:
     return (ok, out)
 
 
-def _run_git(*cmd) -> tuple[bool, str]:
-    """Spawn `git <cmd>`. The uncached half of :func:`_git_status`."""
+def _run_git(*cmd, cwd=None) -> tuple[bool, str]:
+    """Spawn `git <cmd>` in *cwd* (default: the project root).
+
+    The uncached half of :func:`_git_status`, and the one git runner in core/
+    (``projects._run_git`` is separate on purpose).
+    """
     try:
         r = subprocess.run(["git", *cmd], capture_output=True, text=True, timeout=10,
-                           cwd=str(cfg.project_root()),
+                           cwd=str(cwd if cwd is not None else cfg.project_root()),
                            stdin=subprocess.DEVNULL, env=_git_env())
         return (r.returncode == 0, r.stdout.strip())
     except Exception as e:

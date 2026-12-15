@@ -121,6 +121,89 @@ def top_runs(conn, exp_ids: list[str], limit: int = 10, rank_by: str = "final",
     }
 
 
+def top_configs(conn, exp_ids: list[str], limit: int = 10, rank_by: str = "final",
+                include_running: bool = False, include_failed: bool = True) -> dict:
+    """The best *limit* **configurations**, with seeds averaged.
+
+    `--seed 1/2/3` is one configuration run three times, not three
+    experiments. Ranked run by run, a lucky seed of an average configuration
+    topped the list while the configuration that was reliably better sat below
+    it. Runs are grouped by script plus every setting except seed-like ones
+    (`study_compare.is_seed_key`, the one definition Compare studies uses), and
+    each group is ranked by its mean. A view over the same matrix and the same
+    scored values as `top_runs`, so the metric and the eligible runs agree.
+
+    Each config: ``params`` (the varying non-seed settings), ``n``, ``mean``,
+    ``std`` (sample; 0 for one run), ``best``/``best_id`` and ``ids``.
+    ``has_repeats`` says whether any configuration ran more than once.
+    """
+    import statistics
+
+    from .param_study import (
+        _scripts_by_exp,
+        code_fingerprint,
+        config_fingerprint,
+        dataset_fingerprint,
+        load_params,
+    )
+    from .study_compare import is_seed_key
+
+    matrix = _matrix(conn, exp_ids, include_running, include_failed)
+    rows = matrix["rows"]
+    metric_key, goal = matrix["metric"]["key"], matrix["metric"]["goal"]
+    scored = scored_values({r["id"]: r["primary"] for r in rows}, metric_key, rank_by)
+    scripts = _scripts_by_exp(conn, [r["id"] for r in rows])
+    varying = [v["key"] for v in matrix.get("varying", []) if not is_seed_key(v["key"])]
+    # Same settings run on different code or different data are different
+    # answers (analysis.md), not repeats to average: a mean across a bug fix
+    # is neither the old number nor the new one.
+    full = load_params(conn, [r["id"] for r in rows if r["id"] in scored],
+                       include_internal=True)
+
+    groups: dict[tuple, list[dict]] = {}
+    for r in sorted(rows, key=lambda r: (r["created_at"] or "", r["id"])):
+        if r["id"] not in scored:
+            continue
+        cfg = {k: v for k, v in (r.get("params") or {}).items() if not is_seed_key(k)}
+        p = full.get(r["id"], {})
+        key = (scripts.get(r["id"]) or "", config_fingerprint(cfg),
+               repr(code_fingerprint(conn, r["id"], p)), repr(dataset_fingerprint(p)))
+        groups.setdefault(key, []).append(r)
+
+    lower = goal == pm.GOAL_MIN
+    configs = []
+    for members in groups.values():
+        vals = [scored[m["id"]] for m in members]
+        best_m = (min if lower else max)(members, key=lambda m: scored[m["id"]])
+        params = members[0].get("params") or {}
+        seeds = {repr(sorted((k, repr(v)) for k, v in (m.get("params") or {}).items()
+                             if is_seed_key(k))) for m in members}
+        configs.append({
+            # "3 seeds" only when a seed setting tells them apart; otherwise
+            # they are reruns of one configuration.
+            "seeded": len(seeds) > 1,
+            "params": {k: params[k] for k in varying if k in params},
+            "n": len(vals),
+            "mean": statistics.fmean(vals),
+            "std": statistics.stdev(vals) if len(vals) > 1 else 0.0,
+            "best": scored[best_m["id"]],
+            "best_id": best_m["id"],
+            "ids": [m["id"] for m in members],
+            "first_created": members[0]["created_at"] or "",
+        })
+    # Ties keep the earlier configuration ahead, as `top_runs` does.
+    configs.sort(key=lambda c: c["first_created"])
+    configs.sort(key=lambda c: c["mean"], reverse=not lower)
+    return {
+        "metric": matrix["metric"],
+        "rank_by": rank_by,
+        "configs": configs[:max(1, int(limit or 10))],
+        "n_configs": len(configs),
+        "has_repeats": any(c["n"] > 1 for c in configs),
+        "unscored": len(rows) - len(scored),
+    }
+
+
 def best_so_far(conn, exp_ids: list[str], rank_by: str = "final",
                 include_running: bool = False,
                 include_failed: bool = True) -> dict:

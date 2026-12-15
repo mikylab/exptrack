@@ -58,26 +58,26 @@ exptrack/
   notebook.py      %load_ext magics + explicit API
   core/            experiment (lifecycle), db (schema, migrations, blob refcounts), queries
                    (read side), export_render (text/HTML/comparison), diff_view, utils,
-                   reference, param_study, leaderboard, primary_metric, metric_alias,
-                   naming, hashing, dataset, environment, script_snapshot, storage, trash, git
+                   reference, param_study, study_compare, leaderboard, primary_metric,
+                   metric_alias, naming, hashing, dataset, environment, script_snapshot, storage, trash,
+                   tidy (what to clean up + the grace-period Trash), recap, git
   capture/         argparse / matplotlib / tensorboard patches, notebook_hooks,
-                   session_hooks, cell_lineage, variables (+ back-compat shims)
+                   session_hooks, cell_lineage, variables, printed_metrics
   cli/             main.py (_build_parser + _DISPATCH), pipeline/inspect/mutate/admin/
-                   tunnel/project/session/help _cmds, formatting.py (die, colours)
-  sessions/        _shared, manager (+ back-compat facade), lifecycle, materialize, tree
+                   tunnel/project/session/help/tidy _cmds, formatting.py (die, colours)
+  sessions/        _shared, manager, lifecycle, materialize, tree
   plugins/         Plugin base + registry, github_sync
   examples/        bundled examples served by `exptrack examples`
   dashboard/       app.py (ThreadingHTTPServer), daemon.py (detached lifecycle), handler.py
                    (table-driven GET dispatch, headers), static.py (bundles),
-                   static/{js,css}/ (THE CONTENT), static_parts/ (loader shims + html.py),
+                   static/{js,css}/ (THE CONTENT), static_parts/html.py (page shell),
                    vendor/ (Chart.js), routes/read_routes.py, routes/write_routes/ (POST)
 ```
 
 **Dashboard JS/CSS lives in real files** under `dashboard/static/{js,css}/`
-(29 JS, 18 CSS). `static_parts/{js,css}/*.py` are ~3-line shims — **edit the
-`.js`/`.css`, never the shim**. A new JS file needs a shim, an entry in
-`static_parts/js/__init__.py` (import, `get_all_js()` order, `__all__`) and in
-`static_parts/scripts.py`.
+(32 JS, 18 CSS), bundled in the order of `_JS_ORDER`/`_CSS_ORDER` in
+`static.py`. **A new JS/CSS file is added to that tuple and nowhere else**
+(`tests/test_dashboard_static.py` fails on an unlisted file).
 
 **A new `write_routes` endpoint** goes in its submodule **and** `__all__`
 (`tests/test_dashboard_routing.py` enforces it). Imports there are absolute and
@@ -88,13 +88,13 @@ mostly function-local, so a wrong path fails at call time, not import time.
 | Editing | Read first (`docs/design/patterns/`) |
 |---|---|
 | `core/experiment.py`, `__main__.py`, `core/script_snapshot.py` | `run-loop.md` |
-| `core/param_study.py`, `leaderboard.py`, `primary_metric.py`, `reference.py`, `metric_alias.py` | `analysis.md` |
+| `core/param_study.py`, `leaderboard.py`, `primary_metric.py`, `reference.py`, `metric_alias.py`, `study_compare.py` | `analysis.md` |
 | `capture/*`, `notebook.py` | `capture.md` |
 | metric logging, `get_metrics_series`, `js/charts.js` | `metrics.md` |
 | `core/storage.py`, `core/trash.py`, delete/clean paths | `storage.md` |
 | `sessions/*`, `capture/session_hooks.py`, `js/sessions.js` | `sessions.md` |
 | `js/sidebar.js` view switching, URL hashes, anything feeding Compare | `dashboard-views.md` |
-| `js/table.js`, `experiments.js`, `detail.js`, `inline_edit.js`, `notes.js` | `dashboard-ui.md` |
+| `js/table.js`, `experiments.js`, `detail.js`, `inline_edit.js`, `notes.js`, `labels.js`, `list_filter.js` | `dashboard-ui.md` |
 | `css/reset.css`, `js/highlight.js`, `js/timeline.js` | `dashboard-render.md` |
 | `dashboard/handler.py`, `app.py`, `routes/*`, `daemon.py`, `projects.py`, `cli/tunnel_cmds.py`, `cli/project_cmds.py` | `server.md` |
 | `core/db.py` schema | `docs/design/schema.md` + bump `_SCHEMA_VERSION` |
@@ -119,7 +119,8 @@ mostly function-local, so a wrong path fails at call time, not import time.
 - Thin by counting points, **never** `step % N`. Never wrap metric writes in `with get_db()` (it commits on exit and defeats batching).
 
 **Storage** (`storage.md`)
-- `_trash_or_local` is the only way exptrack removes a file (OS Trash, never `rmtree`, refuses Python environments). DB rows sweep freely; blobs are refcounted.
+- `_trash_or_local` is the only way exptrack removes a file (OS Trash, never `rmtree`, refuses Python environments). The one exception is `tidy.empty_trash` emptying `.exptrack/trash/` items past the grace period. DB rows sweep freely; blobs are refcounted.
+- `rm` and `tidy --apply` move runs to the Trash; only an explicit permanent delete or `tidy --empty-trash` (past the grace period) removes one. Tagged, noted, studied, pinned and best runs are never suggested.
 - A file another run references is not this delete's to remove (`artifact_claims_by_others`); `--yes` never answers the shared-files question.
 - `deleted_at` marks trash; every list filters it, single-run lookups do not. Every SUM in a byte total is COALESCEd.
 - `_console.harden_stdio()` runs at every entry point — CLI `main()`, `python -m exptrack`, `Experiment()` and `exptrack.notebook` — so a cp1252 console never kills output.
@@ -128,7 +129,7 @@ mostly function-local, so a wrong path fails at call time, not import time.
 
 **Dashboard views** (`dashboard-views.md`)
 - `releaseCanvas()` is the single teardown; every view switcher calls it first.
-- Every full-canvas view has a hash (`#run=`, `#compare=`, `#matrix`, `#sessions[=id]`, `#trash`); `_pushViewHash` is the one writer, `_restoreViewFromHash` the one parser. Moving inside a view replaces; entering pushes.
+- Every full-canvas view has a hash (`#run=`, `#compare=`, `#matrix`, `#sessions[=id]`, `#studies=`, `#trash`); `_pushViewHash` is the one writer, `_restoreViewFromHash` the one parser. Moving inside a view replaces; entering pushes.
 - A selection belongs to the surface that owns it; clearing the picks clears the comparison they produced. `openRunPicker` is the one run picker.
 - A bare run id means the current project; a qualified id is `<project-id>:<run-id>`, never a path.
 - Compare columns are headed by the settings that tell runs apart (`_cmpRunLabel` → `_multiSeriesLabel`); the name is the fallback.

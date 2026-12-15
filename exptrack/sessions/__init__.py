@@ -8,7 +8,8 @@ Core entry points:
 """
 from __future__ import annotations
 
-from .manager import SessionManager, get_current_session, set_current_session
+from ._shared import get_current_session, set_current_session
+from .manager import SessionManager
 from .tree import render_ascii, render_json
 
 __all__ = [

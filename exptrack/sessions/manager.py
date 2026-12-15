@@ -2,9 +2,9 @@
 exptrack/sessions/manager.py — SessionManager (the live session/tree recorder)
 and tree reconstruction (build_tree).
 
-The session subsystem is split across sibling modules; this module also
-re-exports the lifecycle/materialize/shared helpers so long-standing imports
-of the form ``from exptrack.sessions.manager import X`` keep working.
+The rest of the session subsystem lives in sibling modules — ``_shared``
+(state + helpers), ``lifecycle`` (delete/restore/rename/finalize) and
+``materialize`` — import from those directly.
 """
 from __future__ import annotations
 
@@ -20,57 +20,19 @@ from ..core.git import git_diff as _git_diff
 from ..core.git import git_memo
 from ..core.utils import debug_log
 from . import _shared
-
-# Shared state/constants/helpers used by the class + build_tree, plus the
-# back-compat re-export surface: historically every session helper lived in
-# this module and callers import them straight from here (incl.
-# core/queries.py's `_node_lineage_labels`), so keep that intact after the
-# split. (noqa: F401 — the names not used in this file are deliberately
-# re-exported.)
-from ._shared import (  # noqa: F401  (re-exported)
+from ._shared import (
     _ELIDED_MARKER,
     _NODE_CELLS_MAX_BYTES,
     _NODE_IMAGES_MAX,
     _NODE_SETUP_MAX_BYTES,
-    _collect_descendants,
-    _count_cells,
-    _count_node_images,
     _detach_experiments,
     _group_run_into_session_study,
-    _image_paths_for_nodes,
     _is_elided,
     _nearest_live_checkpoint,
     _new_id,
     _node_images,
-    _node_lineage_labels,
     _resolve_node_diff,
-    _session_study_name,
     _store_node_diff,
-    _trash_node_images,
-    _unix_to_iso,
-    get_current_session,
-    set_current_session,
-)
-from .lifecycle import (  # noqa: F401  (re-exported)
-    delete_node,
-    delete_session,
-    empty_trash,
-    finalize_session,
-    finalize_session_preview,
-    list_all_trashed_nodes,
-    list_trashed_nodes,
-    list_trashed_sessions,
-    preview_node_delete,
-    promote_to_checkpoint,
-    purge_node,
-    purge_session,
-    rename_node,
-    restore_node,
-    restore_session,
-)
-from .materialize import (  # noqa: F401  (re-exported)
-    link_experiment,
-    materialize_experiment,
 )
 
 _git = git_run  # local alias for terseness inside this module
@@ -1239,14 +1201,6 @@ class SessionManager:
             return _git_diff(prev_commit) or ""
         return _git_diff("HEAD") or ""
 
-    def mark_abandoned(self, node_id: str) -> None:
-        conn = get_db()
-        conn.execute(
-            "UPDATE session_nodes SET node_type='abandoned' WHERE id=?",
-            (node_id,),
-        )
-        conn.commit()
-
     def promote(self, label: str, exp_id: str) -> None:
         """Link an experiment to the current session node."""
         if not self.session_id or not self._current_node_id:
@@ -1297,23 +1251,6 @@ class SessionManager:
             (new_note, self._current_node_id),
         )
         conn.commit()
-
-    def annotate(self, node_id: str, text: str) -> None:
-        if not node_id:
-            return
-        conn = get_db()
-        conn.execute(
-            "UPDATE session_nodes SET note=? WHERE id=?", (text, node_id),
-        )
-        conn.commit()
-
-    # ── reads ────────────────────────────────────────────────────────────────
-
-    def get_tree(self, session_id: str | None = None) -> dict[str, Any]:
-        sid = session_id or self.session_id
-        if not sid:
-            return {}
-        return build_tree(sid)
 
 
 def _node_metrics(conn, session_id: str) -> dict[str, dict]:

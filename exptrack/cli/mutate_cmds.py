@@ -54,42 +54,96 @@ def _print_reclaimed(conn, before: int):
               f"the filesystem."), file=sys.stderr)
 
 
-def cmd_tag(args):
+def _retag(args, add: bool):
+    """`tag` (add=True) and `untag`: the last positional is the tag, the rest ids.
+
+    A script tagging a list of ids must be able to detect a typo'd/unknown id;
+    note/study/edit-note already die() on a missing id, so this exits 1 too —
+    after applying the tag to every id that did resolve.
+    """
     from ..core.queries import find_experiment, update_experiment_tags
     conn = get_db()
-    # `id` is nargs="+"; the last element is the tag name, the rest are exp ids.
-    all_args = args.id
-    if len(all_args) < 2:
-        die("Usage: exptrack tag <id> [id2 ...] <tag>")
-    tag_name = all_args[-1]
-    exp_ids = all_args[:-1]
-    count = 0
-    missing = 0
+    verb = "tag" if add else "untag"
+    if len(args.id) < 2:
+        die(f"Usage: exptrack {verb} <id> [id2 ...] <tag>")
+    tag_name, exp_ids = args.id[-1], args.id[:-1]
+    count = missing = 0
     for eid in exp_ids:
         exp = find_experiment(conn, eid, "id, tags")
         if not exp:
             print(col(f"Not found: {eid}", R), file=sys.stderr); missing += 1; continue
         tags = json.loads(exp["tags"] or "[]")
-        if tag_name not in tags:
-            tags.append(tag_name)
+        if add:
+            if tag_name not in tags:
+                tags.append(tag_name)
+        elif tag_name not in tags:
+            print(dim(f"Tag '{tag_name}' not found on {eid}"), file=sys.stderr); continue
+        else:
+            tags = [t for t in tags if t != tag_name]
         update_experiment_tags(conn, exp["id"], tags)
         count += 1
     conn.commit()
-    print(col(f"Tagged #{tag_name} on {count} experiment(s)", G), file=sys.stderr)
-    # A script tagging a list of ids must be able to detect a typo'd/unknown id;
-    # note/study/edit-note already die() on a missing id, so match them.
+    msg = (f"Tagged #{tag_name} on" if add else f"Removed #{tag_name} from")
+    print(col(f"{msg} {count} experiment(s)", G), file=sys.stderr)
     if missing:
         sys.exit(1)
+
+
+def cmd_tag(args):
+    _retag(args, add=True)
+
+
+def _last_ended_run(conn):
+    """The run that *ended* most recently, for `note --last`.
+
+    By end time (start + duration), not start: a long run that just finished
+    started before a short one that ended an hour ago, and the note went on
+    the short one. A running run is never "the one that just ended"; only
+    when nothing has ended does the newest running one count.
+    """
+    from datetime import datetime, timedelta
+    rows = conn.execute(
+        "SELECT id, name, created_at, duration_s FROM experiments "
+        "WHERE deleted_at IS NULL AND status != 'running' "
+        "ORDER BY created_at DESC LIMIT 500").fetchall()
+
+    def ended(r):
+        try:
+            start = datetime.fromisoformat(r["created_at"])
+        except (TypeError, ValueError):
+            return datetime.min.isoformat()
+        return (start + timedelta(seconds=r["duration_s"] or 0)).isoformat()
+
+    if rows:
+        return max(rows, key=ended)
+    return conn.execute("SELECT id, name FROM experiments WHERE deleted_at IS NULL "
+                        "ORDER BY created_at DESC LIMIT 1").fetchone()
 
 
 def cmd_note(args):
     from ..core.queries import append_note
     conn = get_db()
-    result = append_note(conn, args.id, args.text)
+    exp_id, text = args.id, args.text
+    if getattr(args, "last", False):
+        # `exptrack note --last "why"`: the run that just ended, without
+        # looking up its id — the moment a note is easiest to write.
+        if text is not None:
+            die("Give a run id or --last, not both.")
+        exp_id, text = None, exp_id
+        row = _last_ended_run(conn)
+        if not row:
+            die("No runs yet.")
+        exp_id = row["id"]
+    if not exp_id or text is None:
+        die('Usage: exptrack note <id> "text", or exptrack note --last "text"')
+    result = append_note(conn, exp_id, text)
     if result.get("error"):
-        die(f"Not found: {args.id}")
+        die(f"Not found: {exp_id}")
     conn.commit()
-    print(col("Note saved.", G), file=sys.stderr)
+    from ..core.queries import find_experiment
+    row = find_experiment(conn, exp_id, "id, name")
+    who = f" on {row['name']} ({row['id'][:6]})" if row else ""
+    print(col(f"Note saved{who}.", G), file=sys.stderr)
 
 
 def cmd_variant_of(args):
@@ -248,30 +302,7 @@ def _print_references(conn, ref):
 
 
 def cmd_untag(args):
-    from ..core.queries import find_experiment, update_experiment_tags
-    conn = get_db()
-    # `id` is nargs="+"; the last element is the tag name, the rest are exp ids.
-    all_args = args.id
-    if len(all_args) < 2:
-        die("Usage: exptrack untag <id> [id2 ...] <tag>")
-    tag_name = all_args[-1]
-    exp_ids = all_args[:-1]
-    count = 0
-    missing = 0
-    for eid in exp_ids:
-        exp = find_experiment(conn, eid, "id, tags")
-        if not exp:
-            print(col(f"Not found: {eid}", R), file=sys.stderr); missing += 1; continue
-        tags = json.loads(exp["tags"] or "[]")
-        if tag_name not in tags:
-            print(dim(f"Tag '{tag_name}' not found on {eid}"), file=sys.stderr); continue
-        tags = [t for t in tags if t != tag_name]
-        update_experiment_tags(conn, exp["id"], tags)
-        count += 1
-    conn.commit()
-    print(col(f"Removed #{tag_name} from {count} experiment(s)", G), file=sys.stderr)
-    if missing:
-        sys.exit(1)
+    _retag(args, add=False)
 
 
 def cmd_delete_tag(args):
@@ -326,7 +357,7 @@ def cmd_trash(args):
               f"{r['status']:<10}{fmt_dt(r['deleted_at'])}")
     print()
     print(dim(f"  {len(rows)} run(s). Restore with `exptrack restore-run <id>`, "
-              f"or delete permanently with `exptrack rm <id>`."))
+              f"or delete permanently with `exptrack rm --permanent <id>`."))
 
 
 def cmd_restore_run(args):
@@ -382,8 +413,14 @@ def cmd_rm(args):
             print(f"  {exp['id'][:6]}  {exp['name']}", file=sys.stderr)
         prompt = f"Delete {len(to_delete)} experiment(s)? [y/N] "
 
-    to_trash = getattr(args, "trash", False)
     keep_files = getattr(args, "keep_files", False)
+    # The Trash is the default, as in the dashboard: a permanent delete is
+    # asked for by name. `rm` used to delete for good unless told `--trash`,
+    # so the quickest thing to type was the one with no undo. `--keep-files`
+    # and `--shared-files` only mean anything for a permanent delete, so
+    # either one asks for it.
+    to_trash = not (getattr(args, "permanent", False) or keep_files
+                    or getattr(args, "shared_files", None))
     if to_trash:
         prompt = prompt.replace("Delete", "Move to Trash:", 1)
 
@@ -395,11 +432,18 @@ def cmd_rm(args):
         # CLI could previously only delete permanently, so a terminal-only user
         # had no undo at all.
         from ..core.db import trash_experiment
-        for exp in to_delete:
-            trash_experiment(conn, exp["id"])
+        moved = sum(1 for exp in to_delete if trash_experiment(conn, exp["id"]))
         conn.commit()
-        print(col(f"Moved {len(to_delete)} experiment(s) to the Trash "
-                  f"(restore with `exptrack restore-run <id>`).", G), file=sys.stderr)
+        already = len(to_delete) - moved
+        if moved:
+            print(col(f"Moved {moved} experiment(s) to the Trash "
+                      f"(restore with `exptrack restore-run <id>`).", G), file=sys.stderr)
+        if already:
+            # Trashing a trashed run changes nothing; saying "moved" here
+            # left people believing they had freed the space.
+            print(col(f"{already} already in the Trash: delete for good with "
+                      f"`exptrack rm --permanent <id>`, or let `exptrack tidy "
+                      f"--empty-trash` do it after the grace period.", Y), file=sys.stderr)
         return
 
     delete_shared = False
@@ -651,13 +695,12 @@ def _clean_reset(conn, dry_run: bool = False, assume_yes: bool = False):
               file=sys.stderr)
 
     # VACUUM to reclaim all space
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-    except Exception as e:
+    from ..core.storage import vacuum_database
+    err = vacuum_database(conn)
+    if err:
         # VACUUM fails if another process (e.g. dashboard) has the DB open
-        print(dim(f"Note: could not VACUUM ({e}). "
-                  "Close other connections and run `exptrack storage --checkpoint`."),
+        print(dim(f"Note: could not VACUUM ({err}). "
+                  "Close other connections and run `exptrack clean --vacuum`."),
               file=sys.stderr)
 
     print(col("Database reset to empty state.", G))
@@ -712,16 +755,10 @@ def _clean_vacuum(conn, dry_run: bool = False):
     if dry_run:
         print(dim(f"Dry run: would VACUUM {fmt_bytes(before)} database at {p}."))
         return
-    try:
-        # Fold the WAL back into the main file first, or VACUUM can't shrink it.
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-        # …and again afterwards: in WAL mode the rebuilt pages land in the WAL,
-        # so without this the main file is still its old size and this reports
-        # "nothing to reclaim" for a VACUUM that did work.
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    except Exception as e:
-        print(col(f"Could not VACUUM: {e}", Y), file=sys.stderr)
+    from ..core.storage import vacuum_database
+    err = vacuum_database(conn)
+    if err:
+        print(col(f"Could not VACUUM: {err}", Y), file=sys.stderr)
         print(dim("Another connection may have the database open — "
                   "stop the dashboard (exptrack ui) and retry."), file=sys.stderr)
         return
@@ -852,11 +889,8 @@ def _clean_orphans(conn, dry_run: bool = False, assume_yes: bool = False):
         print(f"[exptrack] warning: notebook_history empty-dir sweep failed: {e}",
               file=sys.stderr)
 
-    # VACUUM to reclaim space — checkpoint WAL first so VACUUM can shrink it
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-    except Exception:
+    from ..core.storage import vacuum_database
+    if vacuum_database(conn):
         print(dim("Note: could not VACUUM (another connection may be open)."),
               file=sys.stderr)
 
@@ -879,17 +913,8 @@ def cmd_finish(args):
     prev = result["prev_status"]
     print(col(f"Marked '{result['name']}' as done ({prev} -> done, {int(m)}m {s:.0f}s)", G))
 
-    # Fire plugin hooks
-    try:
-        from .. import config as cfg
-        from ..plugins import make_exp_proxy
-        from ..plugins import registry as plugins
-        plugins.load_from_config(cfg.load())
-        proxy = make_exp_proxy(conn, result["id"], status="done",
-                               duration_s=result["duration_s"])
-        plugins.on_finish(proxy)
-    except Exception as e:
-        print(f"[exptrack] warning: plugin hooks failed: {e}", file=sys.stderr)
+    from .pipeline_cmds import fire_end_plugins
+    fire_end_plugins(conn, result["id"], "done", result["duration_s"])
 
 
 # ── Study commands ────────────────────────────────────────────────────────────
@@ -969,3 +994,35 @@ def cmd_stage(args):
     conn.commit()
     label = f" ({args.name})" if args.name else ""
     print(col(f"Set stage {args.number}{label} on {exp['id'][:12]}", G))
+
+
+def cmd_name_keys(args):
+    """Show, set or clear which settings a script's run names are built from."""
+    from ..core.naming import script_key, set_name_keys
+    by_script = (cfg.load().get("naming", {}) or {}).get("keys_by_script") or {}
+    if not args.script:
+        if not by_script:
+            print("No scripts have name settings; names use what changed since "
+                  "the previous run.")
+            print(dim("  Set some: exptrack name-keys train.py lambda data_dir"))
+            return
+        for script, keys in sorted(by_script.items()):
+            print(f"  {col(script, G)}  {', '.join(keys)}")
+        return
+    if not args.keys and not args.clear:
+        key = script_key(args.script)
+        keys = by_script.get(key) or by_script.get(Path(key).name)
+        if keys:
+            print(f"  {col(key, G)}  {', '.join(keys)}")
+        else:
+            print(f"{key}: no name settings; names use what changed since the previous run.")
+        return
+    try:
+        new = set_name_keys(args.script, [] if args.clear else args.keys)
+    except ValueError as e:
+        die(str(e))
+    key = script_key(args.script)
+    if key in new:
+        print(f"Run names for {col(key, G)} now show: {', '.join(new[key])}")
+    else:
+        print(f"Cleared name settings for {key}.")

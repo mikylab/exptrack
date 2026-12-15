@@ -1,0 +1,487 @@
+/* Labels (tags and studies): the swatch and the label chip. Colours come from
+   the --label-c0..7 tokens in reset.css; the panel, column and labelling box
+   add their rules here. */
+.lbl-sw {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+  flex: none;
+  vertical-align: baseline;
+}
+.lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 1px 6px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+  color: var(--text);
+  line-height: 1.5;
+}
+
+/* ── The library panel: left of the run table in the list view ───────────
+   Rows are a swatch, the name, a muted count and an always-visible ⋯. The
+   picked study and tags are filled rows; a label at 0 is dimmed and sorted
+   below the ones with runs. */
+.list-layout { display: flex; gap: var(--space-4); align-items: flex-start; }
+.list-main { flex: 1; min-width: 0; }
+.label-panel {
+  flex: none;
+  width: 212px;
+  position: sticky;
+  top: 0;
+  max-height: calc(100vh - 96px);
+  overflow-y: auto;
+  padding: var(--space-2);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  font-size: var(--text-sm);
+}
+.lp-head { display: flex; gap: var(--space-1); align-items: center; }
+/* Only the fold button: it sits in the corner, beside the Studies heading. */
+.lp-head { position: absolute; top: 6px; right: 6px; }
+.lp-body > .lp-section:first-child .lp-title { padding-right: 26px; }
+.lp-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 6px 4px;
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--text-2);
+}
+/* Each section's sort, as quiet as its heading. */
+.lp-sort {
+  max-width: 108px;
+  padding: 1px 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  font-weight: 400;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.lp-sort:hover, .lp-sort:focus-visible { border-color: var(--border); color: var(--text-1); outline: none; }
+/* Edit labels: name boxes, ↑ ↓ and × on every row, all drawn. */
+.lp-row-edit { gap: 3px; padding: 2px 0; }
+.lp-row-edit:hover { background: none; }
+.lp-row-edit .lbl-sw { margin: 0 2px; }
+.lp-edit-name {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-1);
+}
+.lp-edit-name:focus { outline: none; border-color: var(--accent); }
+.lp-move, .lp-remove {
+  flex: none;
+  width: 20px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lp-move:disabled { color: var(--text-3); opacity: 0.4; cursor: default; }
+.lp-move:not(:disabled):hover, .lp-remove:hover { background: var(--surface-2); color: var(--text-1); }
+.lp-remove:hover { color: var(--status-danger); }
+.lp-move:focus-visible, .lp-remove:focus-visible, .lp-edit-toggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.lp-edit-toggle {
+  display: block;
+  margin: var(--space-2) 0 0 auto;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font: inherit;
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  cursor: pointer;
+}
+.lp-edit-toggle:hover { color: var(--text-1); border-color: var(--border-strong); }
+.lp-edit-toggle.is-on { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+.lp-row { display: flex; align-items: center; border-radius: var(--radius-sm); }
+.lp-row:hover { background: var(--bg); }
+.lp-row.is-sel { background: var(--surface-2); }
+.lp-row.is-sel .lp-name { font-weight: 600; }
+.lp-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 4px 4px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+.lp-pick:focus-visible, .lp-more:focus-visible, .lp-collapse:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
+.lp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lp-count { color: var(--text-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.lp-pin { color: var(--text-3); font-size: var(--text-xs); }
+.lp-row.is-zero .lp-name, .lp-row.is-zero .lp-count { color: var(--text-3); }
+.lp-row.is-zero .lbl-sw { opacity: 0.45; }
+/* A picked label stays readable even when nothing in view carries it. */
+.lp-row.is-sel.is-zero .lp-name { color: var(--text-1); }
+.lp-row.is-sel.is-zero .lbl-sw { opacity: 1; }
+.lp-sw-none { visibility: hidden; }
+.lp-more, .lp-collapse {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lp-more:hover, .lp-collapse:hover { background: var(--surface-2); color: var(--text-1); }
+.lp-row.is-sel .lp-more:hover { background: var(--border); }
+.lp-more-gap { flex: none; width: 22px; }
+/* Reserved for ticking studies to compare (Compare studies, part 2). */
+.lp-cmp-slot { flex: none; display: flex; align-items: center; width: 20px; justify-content: center; }
+.lp-cmp { margin: 0; cursor: pointer; accent-color: var(--accent); }
+.lp-cmp:disabled { cursor: not-allowed; }
+.lp-cmp-go {
+  display: block; width: 100%; margin-top: var(--space-1); padding: 4px 8px;
+  font: inherit; font-size: var(--text-sm); color: var(--text-1);
+  background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.lp-cmp-go:hover, .lp-cmp-go:focus-visible { background: var(--surface-2); outline: none; }
+.lp-toggle-more, .lp-clear {
+  border: 0;
+  background: none;
+  padding: 3px 6px;
+  font: inherit;
+  font-size: var(--text-xs);
+  color: var(--accent);
+  cursor: pointer;
+}
+.lp-toggle-more:hover, .lp-clear:hover { text-decoration: underline; }
+.lp-clear { padding: 0; text-decoration: underline; }
+.lp-status {
+  margin-top: var(--space-2);
+  padding: var(--space-2) 6px 2px;
+  border-top: 1px solid var(--border);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.lp-hint, .lp-empty { padding: 6px; font-size: var(--text-xs); color: var(--text-2); line-height: 1.5; }
+
+/* Collapsed: a thin strip that names itself, like the Runs rail. The dot says
+   a label filter is on even while the panel is shut. */
+.lp-strip { display: none; }
+.label-panel.collapsed { width: 32px; padding: 0; overflow: visible; }
+.label-panel.collapsed .lp-inner { display: none; }
+.label-panel.collapsed .lp-strip {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--text-2);
+  cursor: pointer;
+}
+.label-panel.collapsed .lp-strip:hover { background: var(--surface-2); color: var(--text-1); }
+.lp-strip-icon { font-size: 16px; line-height: 1; }
+.lp-strip-label { font-size: var(--text-xs); letter-spacing: 1px; text-transform: uppercase; writing-mode: vertical-rl; }
+.lp-strip-note { color: var(--accent); font-size: 10px; }
+
+/* ── ⋯ menu and the rename / merge form ─────────────────────────────────── */
+.label-pop {
+  position: fixed;
+  z-index: 60;
+  min-width: 190px;
+  max-width: 280px;
+  padding: var(--space-1);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+  font-size: var(--text-sm);
+  color: var(--text-1);
+}
+.label-pop-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.label-pop-title span:not(.lbl-sw) { overflow: hidden; text-overflow: ellipsis; }
+.label-pop-item {
+  display: block;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+.label-pop-item:hover, .label-pop-item:focus-visible { background: var(--surface-2); outline: none; }
+.label-pop-item.is-danger { color: var(--status-danger); }
+.label-pop-form { width: 270px; padding: var(--space-2); }
+.label-pop-form .label-pop-title { padding: 0 0 6px; margin-bottom: var(--space-2); font-weight: 400; }
+.label-pop-input {
+  width: 100%;
+  font: inherit;
+  font-size: var(--text-sm);
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text-1);
+}
+.label-pop-input:focus { outline: none; border-color: var(--accent); }
+.label-pop-note { margin-top: 6px; font-size: var(--text-xs); color: var(--text-2); line-height: 1.5; }
+.label-pop-note:empty, .label-pop-list:empty { display: none; }
+.label-pop-link {
+  border: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.label-pop-list { margin-top: 6px; max-height: 210px; overflow-y: auto; }
+.label-pop-pick {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: none;
+  font: inherit;
+  color: var(--text-1);
+  text-align: left;
+  cursor: pointer;
+}
+.label-pop-pick:hover { background: var(--bg); }
+.label-pop-pick.is-sel { background: var(--surface-2); font-weight: 600; }
+.label-pop-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: var(--space-2); }
+.label-pop-actions button {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font: inherit;
+  font-size: var(--text-sm);
+  color: var(--text-1);
+  cursor: pointer;
+}
+.label-pop-actions button:hover { background: var(--surface-2); }
+.label-pop-actions .primary { background: var(--accent); border-color: var(--accent); color: var(--surface); }
+.label-pop-actions .primary:hover { background: var(--accent); opacity: 0.88; }
+.label-pop-actions .primary:disabled { opacity: 0.5; cursor: default; }
+
+/* ── The labelling box ──────────────────────────────────────────────────── */
+.label-box { width: 320px; max-width: calc(100vw - 16px); padding: var(--space-2); }
+.label-box .label-pop-title { padding: 0 0 6px; margin-bottom: var(--space-2); }
+.lb-list { margin-top: 6px; max-height: 320px; overflow-y: auto; }
+.lb-head {
+  padding: 6px 6px 2px;
+  font-size: var(--text-xs);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--text-2);
+}
+.lb-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 6px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+}
+.lb-row:hover { background: var(--bg); }
+.lb-row.is-hi { background: var(--surface-2); }
+.lb-row .lp-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-row .lp-count { color: var(--text-2); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.lb-tri {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  background: var(--surface);
+  font-size: 11px;
+  line-height: 1;
+  color: var(--surface);
+}
+.lb-tri.is-all, .lb-tri.is-some { background: var(--accent); border-color: var(--accent); }
+.lb-news { display: flex; flex-wrap: wrap; gap: 2px 8px; margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--border); }
+.lb-new { color: var(--accent); }
+.lb-near {
+  margin: 6px 0 2px;
+  padding: 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  font-size: var(--text-xs);
+  color: var(--text-2);
+  line-height: 1.5;
+}
+.lb-near .lbl-sw { margin: 0 3px 0 2px; vertical-align: -1px; }
+.lb-near strong { color: var(--text-1); }
+.lb-empty { padding: 8px 6px; font-size: var(--text-xs); color: var(--text-2); }
+
+/* ── The Labels column and the run page's labels ─────────────────────────
+   One line beside the name: the list is clipped to it, and the + and +N
+   buttons sit after it, outside the clip, so they are always visible and
+   never painted over by the next column. labelsCellHtml caps the count. */
+#exp-table td.labels-cell { overflow: hidden; padding-top: 6px; padding-bottom: 6px; }
+.lbl-cell { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.lbl-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  max-height: 19px; /* one line */
+  overflow: hidden;
+}
+.lbl-cell .lbl { height: 19px; box-sizing: border-box; max-width: 100%; }
+.lbl-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lbl-pick { font: inherit; font-size: 11px; cursor: pointer; }
+.lbl-pick:hover { border-color: var(--accent); }
+.lbl-pick.is-on { border-color: var(--accent); background: var(--accent-soft); font-weight: 600; }
+.lbl-acts { flex: none; display: flex; align-items: center; gap: 3px; }
+.lbl-add, .lbl-more {
+  height: 19px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px dashed var(--border-strong);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lbl-more { border-style: solid; border-color: var(--border); font-variant-numeric: tabular-nums; }
+.lbl-add:hover, .lbl-more:hover { color: var(--accent); border-color: var(--accent); }
+.lbl-pick:focus-visible, .lbl-add:focus-visible, .lbl-more:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+/* The run page: every label, wrapping freely, then + label. */
+.detail-labels { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; min-width: 0; }
+.detail-labels .lbl { max-width: 100%; }
+
+/* ── The study header: above the table while a study is selected ─────────── */
+.study-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+.sh-main { min-width: 0; }
+.sh-title { display: flex; align-items: center; gap: 6px; font-weight: 600; color: var(--text); }
+.sh-parts { margin-top: 2px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+
+/* ── Compare studies (js/study_compare.js) ─────────────────────────────── */
+#study-compare-view { padding: var(--space-4) var(--space-4) 48px; }
+.sc-head h3 { margin: 8px 0 4px; }
+.sc-vs { color: var(--text-3); font-weight: 400; font-size: var(--text-sm); }
+.sc-loading { padding: var(--space-4) 0; color: var(--text-2); }
+.sc-bar { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center;
+  margin: var(--space-2) 0; font-size: var(--text-sm); color: var(--text-2); }
+.sc-bar-acts { margin-left: auto; display: flex; gap: 6px; }
+.sc-match-pop { display: inline-block; margin-bottom: var(--space-2); padding: var(--space-2) var(--space-3);
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  font-size: var(--text-sm); }
+.sc-match-opt { display: block; padding: 2px 0; }
+.sc-match-keys { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 2px 0 6px 22px; }
+.sc-match-actions { display: flex; gap: 6px; }
+.sc-notes { margin-bottom: var(--space-2); font-size: var(--text-sm); color: var(--text-2); }
+.sc-table-wrap { overflow-x: auto; }
+/* A re-request in flight: the old table stays readable but cannot be acted on. */
+.sc-busy { pointer-events: none; opacity: 0.55; transition: opacity 0.15s; }
+.sc-table { width: 100%; border-collapse: collapse; background: var(--surface);
+  border: 1px solid var(--border); font-size: var(--text-sm); }
+/* A study name is shown as typed: not the table sheet's uppercase headings. */
+.sc-table th { text-align: left; font-weight: 600; color: var(--text-2); padding: 7px 10px;
+  text-transform: none; letter-spacing: normal; font-size: var(--text-sm);
+  border-bottom: 1px solid var(--border); vertical-align: bottom; }
+.sc-table td { padding: 6px 10px; border-bottom: 1px solid var(--surface-2); vertical-align: top; }
+.sc-table tr.sc-step-start td { border-top: 1px solid var(--border); }
+.sc-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.sc-col .lbl-sw { margin-right: 5px; }
+.sc-col-name { color: var(--text-1); }
+.sc-base-tag { font-size: var(--text-xs); font-weight: 400; color: var(--accent); }
+.sc-step { min-width: 160px; }
+.sc-step-label { font-weight: 600; color: var(--text-1); }
+.sc-sub, .sc-pooled { display: block; font-size: var(--text-xs); color: var(--text-3); font-weight: 400; }
+.sc-pooled { color: var(--text-2); }
+.sc-step-acts { margin-top: 2px; }
+.sc-link { padding: 0; font: inherit; font-size: var(--text-xs); color: var(--accent);
+  background: none; border: none; cursor: pointer; text-decoration: underline; }
+.sc-pair-list { margin-top: 4px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.sc-pair-pick { display: block; width: 100%; text-align: left; padding: 3px 4px; font: inherit;
+  font-size: var(--text-xs); color: var(--text-1); background: none; border: none; cursor: pointer; }
+.sc-pair-pick:hover, .sc-pair-pick:focus-visible { background: var(--surface-2); outline: none; }
+.sc-arrow { color: var(--text-3); }
+.sc-val-btn { padding: 0; font: inherit; color: inherit; text-align: right; background: none;
+  border: none; cursor: pointer; }
+.sc-val-btn:hover, .sc-val-btn:focus-visible { text-decoration: underline; outline: none; }
+.sc-n { font-size: var(--text-xs); color: var(--text-3); }
+.sc-missing { color: var(--text-3); }
+.sc-delta { font-size: var(--text-xs); margin-left: 2px; color: var(--text-2); }
+.sc-delta.is-better { color: var(--diff-add); }
+.sc-delta.is-worse { color: var(--diff-del); }

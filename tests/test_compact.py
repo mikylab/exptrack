@@ -530,3 +530,70 @@ def test_cli_and_dashboard_compact_report_the_same_bytes():
         lambda c, ids: api_compact(c, {"ids": ids, "mode": "diff"})["freed"])
     core, core_blobs = _freed(lambda c, ids: compact_git_diffs(c, ids)["bytes"])
     assert dash == core and dash_blobs == core_blobs == 0
+
+
+# ── --cells and --timeline share core/storage's selections ─────────────────
+# `compact --cells` used to write NULL into the NOT NULL `cell_lineage.source`
+# column; the constraint error was swallowed and nothing was freed. The
+# timeline dry run counted rows already holding the `[compacted…]` marker.
+
+def _cell(conn, exp_id, cell_hash, source, seq=1, source_diff=None):
+    now = "2026-01-01T00:00:00+00:00"
+    conn.execute(
+        "INSERT OR IGNORE INTO cell_lineage (cell_hash, notebook, source, created_at) "
+        "VALUES (?,?,?,?)", (cell_hash, "nb.ipynb", source, now))
+    conn.execute(
+        "INSERT INTO timeline (exp_id, seq, event_type, cell_hash, source_diff, ts) "
+        "VALUES (?,?,?,?,?,?)", (exp_id, seq, "cell_exec", cell_hash, source_diff, now))
+    conn.commit()
+
+
+def test_compact_cells_frees_source_only_the_selection_uses():
+    with project_tempdir():
+        conn = _setup_project()
+        _insert_experiment(conn, "c1", git_diff=None)
+        _insert_experiment(conn, "c2", git_diff=None)
+        _cell(conn, "c1", "own", "x = 1\n" * 50)
+        _cell(conn, "c1", "shared", "y = 2\n" * 50, seq=2)
+        _cell(conn, "c2", "shared", "y = 2\n" * 50)
+
+        from exptrack.cli.admin_cmds import cmd_compact
+        dry = _capture_stdout(cmd_compact, _compact_args(ids=["c1"], cells=True,
+                                                         dry_run=True))
+        assert "Would compact 1 of 1" in dry and "300 B" in dry
+        out = _capture_stdout(cmd_compact, _compact_args(ids=["c1"], cells=True))
+        assert "cell_lineage.source: freed" in out
+
+        src = dict(conn.execute("SELECT cell_hash, source FROM cell_lineage"))
+        assert src["own"] == ""
+        assert src["shared"] == "y = 2\n" * 50  # another run still shows it
+
+
+def test_cli_and_dashboard_compact_cells_agree():
+    def _freed(fn):
+        with project_tempdir():
+            conn = _setup_project()
+            _insert_experiment(conn, "c1", git_diff=None)
+            _insert_experiment(conn, "c2", git_diff=None, status="running")
+            _cell(conn, "c1", "own", "a" * 100)
+            _cell(conn, "c1", "busy", "b" * 100, seq=2)
+            _cell(conn, "c2", "busy", "b" * 100)
+            return fn(conn, ["c1"])
+
+    from exptrack.cli.admin_cmds import _compact_cells
+    from exptrack.dashboard.routes.write_routes import api_compact
+    cli = _freed(_compact_cells)
+    dash = _freed(lambda c, ids: api_compact(c, {"ids": ids, "mode": "cells"})["freed"])
+    assert cli == dash == 100
+
+
+def test_timeline_dry_run_skips_already_compacted_rows():
+    with project_tempdir():
+        conn = _setup_project()
+        _insert_experiment(conn, "t1", git_diff=None)
+        _cell(conn, "t1", "h", "z", source_diff="[compacted — 999 B stripped]")
+
+        from exptrack.cli.admin_cmds import cmd_compact
+        out = _capture_stdout(cmd_compact, _compact_args(ids=["t1"], timeline=True,
+                                                         dry_run=True))
+        assert "Nothing to compact" in out

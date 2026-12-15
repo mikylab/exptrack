@@ -17,7 +17,7 @@ from .db import (
     restore_experiment,
     trash_experiment,
 )
-from .experiment import Experiment
+from .experiment import Experiment, current_run
 from .git import git_info
 from .gpu import gpu_info
 from .naming import make_run_name, output_path
@@ -25,6 +25,7 @@ from .naming import make_run_name, output_path
 __all__ = [
     "Experiment",
     "close_db",
+    "current_run",
     "delete_experiment",
     "finish_experiment",
     "get_db",

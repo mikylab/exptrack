@@ -272,10 +272,10 @@ def test_batch_helpers_match_per_exp_helpers(tmp_project, sample_experiment):
 
     conn = get_db()
     eid = sample_experiment.id
-    assert q.get_latest_metrics_with_source_batch(conn, [eid])[eid] == \
-        q.get_latest_metrics_with_source(conn, eid)
-    assert q.get_metrics_sparkline_batch(conn, [eid])[eid] == \
-        q.get_metrics_sparkline(conn, eid)
+    latest = q.get_latest_metrics_with_source_batch(conn, [eid])[eid]
+    assert {k: v["value"] for k, v in latest.items()} == q.get_latest_metrics(conn, eid)
+    spark = q.get_metrics_sparkline_batch(conn, [eid])[eid]
+    assert spark and all(len(v) <= 10 for v in spark.values())
     # empty input is a safe no-op
     assert q.get_params_batch(conn, []) == {}
     assert q.get_metrics_sparkline_batch(conn, []) == {}

@@ -33,6 +33,43 @@ document.addEventListener('keydown', (e) => {
   filmstripStep(e.key === 'ArrowLeft' ? -1 : 1);
 });
 
+// Page shortcuts. `/` jumps to the search box of the view in front (the run
+// list's, otherwise the run rail's); `L` opens the labelling box for the
+// ticked runs, else the open run; `?` lists the shortcuts. Same typing
+// guard as the arrows above, so a `/` typed into a field stays a character.
+const _SHORTCUTS = [
+  ['/', 'search runs'],
+  ['\u2190 / \u2192', 'previous / next run (on a run page)'],
+  ['L', 'label the ticked runs, or the open run'],
+  ['Esc', 'close a picker, menu or dialog'],
+  ['?', 'show these shortcuts'],
+];
+document.addEventListener('keydown', (e) => {
+  if (e.key !== '/' && e.key !== '?' && e.key !== 'l' && e.key !== 'L') return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  // A ticked row's checkbox keeps the focus after the click; it is not typing.
+  const ticking = t && t.tagName === 'INPUT' && (t.type === 'checkbox' || t.type === 'radio');
+  if (t && !ticking && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+  if (document.querySelector('.dc-overlay, .img-modal-overlay, #exptrack-login-overlay')) return;
+  if (e.key === 'l' || e.key === 'L') {
+    if (openLabelBoxFromKey()) e.preventDefault();
+    return;
+  }
+  if (e.key === '?') {
+    e.preventDefault();
+    toast('Keyboard shortcuts\n' + _SHORTCUTS.map(([k, d]) => k + '  \u2014  ' + d).join('\n'), 'info');
+    return;
+  }
+  const visible = el => el && el.offsetParent !== null;
+  const box = [document.getElementById('main-search'), document.querySelector('#search-input')]
+    .find(visible);
+  if (!box) return;
+  e.preventDefault();
+  box.focus();
+  if (box.select) box.select();
+});
+
 function _bootDashboard() {
   // `loadProjects()` is the only load exempt from project activation, so it is
   // the only one that survives a stored project id the server no longer knows
@@ -62,12 +99,16 @@ function _bootProjectData() {
   loadResultTypes();
   loadStats();
   loadExperiments().then(() => {
+    restoreLabelFilters();
     if (highlightMode) { buildHighlightColors(); renderHighlightLegend(); }
     // The address names the view a reload or a shared link should reopen — a
     // comparison, the matrix or a run. Runs after the list so the pickers
     // have their cache; the compare view injects any id the cache doesn't
     // hold, so an old run in a shared link still opens.
     _restoreViewFromHash();
+    // A custom date range remembered from last time reaches as far back as
+    // choosing it does, not just as far as the first page of runs.
+    _loadBackTo(dateRange);
   });
 }
 

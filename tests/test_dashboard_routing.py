@@ -301,3 +301,31 @@ def test_api_stats_reports_the_version(db_conn):
 
     stats = read_routes.api_stats(db_conn)
     assert stats["version"] == exptrack.__version__
+
+
+# ── POST body shape ─────────────────────────────────────────────────────────
+
+def _post(path, raw, state):
+    h = _make_handler(path, state)
+    h.rfile = io.BytesIO(raw)
+    h.headers = {"Host": "127.0.0.1", "Content-Length": str(len(raw))}
+
+    def send_error(code, msg=""):
+        state["error"], state["msg"] = code, msg
+    h.send_error = send_error
+    h.do_POST()
+    return state
+
+
+@pytest.mark.parametrize("raw", [b"[1, 2]", b'"text"', b"3", b"null"])
+def test_post_body_that_is_not_an_object_is_a_400(route_probe, raw):
+    """Valid JSON of the wrong shape reached the routes, whose first
+    `body.get(...)` raised AttributeError: a 500 for a client mistake."""
+    state = _post("/api/clean-db", raw, {"error": None, "status": None, "msg": ""})
+    assert state["error"] == 400 and "object" in state["msg"]
+    assert route_probe == []
+
+
+def test_post_body_object_still_reaches_the_route(route_probe):
+    state = _post("/api/clean-db", b"{}", {"error": None, "status": None, "msg": ""})
+    assert state["error"] is None and [c[0] for c in route_probe] == ["api_clean_db"]

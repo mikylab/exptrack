@@ -550,6 +550,27 @@ def rename_node(node_id: str, label: str) -> dict[str, Any]:
     return {"ok": True, "label": label}
 
 
+def set_node_note(node_id: str, text: str,
+                  session_id: str | None = None) -> dict[str, Any]:
+    """Replace a node's note. Returns {ok} or {ok: False, error}.
+
+    The one writer behind `exptrack session note` and the dashboard's note
+    route (which also passes *session_id*, so a node id from another session
+    is refused). The note is stored exactly as typed.
+    """
+    conn = get_db()
+    sql = "SELECT id FROM session_nodes WHERE id=?"
+    params: tuple = (node_id,)
+    if session_id is not None:
+        sql += " AND session_id=?"
+        params += (session_id,)
+    if not node_id or not conn.execute(sql, params).fetchone():
+        return {"ok": False, "error": "node not found"}
+    conn.execute("UPDATE session_nodes SET note=? WHERE id=?", (text, node_id))
+    conn.commit()
+    return {"ok": True}
+
+
 def promote_to_checkpoint(node_id: str) -> dict[str, Any]:
     """Convert a branch (or abandoned branch) node into a checkpoint.
 

@@ -87,11 +87,11 @@ async function loadStats() {
 
 async function bulkCompactAll() {
   const doneIds = allExperiments.filter(e => e.status === 'done').map(e => e.id);
-  if (!doneIds.length) { alert('No done experiments to compact.'); return; }
+  if (!doneIds.length) { toast('No done experiments to compact.'); return; }
   const preview = await postApi('/api/bulk-compact', {ids: doneIds, mode: 'deep', dry_run: true});
-  if (preview.error) { alert('Error: ' + preview.error); return; }
+  if (preview.error) { toast('Error: ' + preview.error); return; }
   if (!preview.will_remove || !preview.will_remove.length) {
-    alert('Nothing to compact \u2014 all done experiments are already compacted.');
+    toast('Nothing to compact \u2014 all done experiments are already compacted.');
     return;
   }
   const msg = 'Compact all ' + doneIds.length + ' done experiments?\n\nWill remove:\n'
@@ -101,11 +101,11 @@ async function bulkCompactAll() {
     + '\n\nThis cannot be undone.';
   if (!confirm(msg)) return;
   const d = await postApi('/api/bulk-compact', {ids: doneIds, mode: 'deep'});
-  if (d.error) { alert('Compact error: ' + d.error); return; }
+  if (d.error) { toast('Compact error: ' + d.error); return; }
   if (d.ok && d.freed > 0) {
-    owlSay('Compacted ' + d.compacted + ' experiment(s), freed ~' + fmtFreed(d.freed), 'owl-bounce');
+    owlSay('Compacted ' + d.compacted + ' experiment(s), freed ~' + fmtBytes(d.freed), 'owl-bounce');
   } else {
-    alert('Nothing to compact \u2014 already fully compacted.');
+    toast('Nothing to compact \u2014 already fully compacted.');
   }
   await loadStats();
   await loadExperiments();
@@ -215,10 +215,10 @@ function renderExpRow(e) {
   const hlBorder = hlStudy ? ' style="border-left:3px solid ' + hlStudy.border + '"' : '';
   // Editable cells open their editor on DOUBLE-click; a single click falls
   // through to the row handler and opens the run. Wiring the editor to a single
-  // click (as this used to) meant a click anywhere in the Tags/Studies/Stage/
-  // Notes columns silently swallowed "open this run" and popped up an editor
-  // the user never asked for — with five of ~10 columns editable, most of the
-  // row was a trap. The hover pencil stays a one-click affordance for anyone
+  // click (as this used to) meant a click anywhere in the name/Stage/Notes
+  // cells silently swallowed "open this run" and popped up an editor the user
+  // never asked for — with several of ~10 columns editable, most of the row
+  // was a trap. The hover pencil stays a one-click affordance for anyone
   // who does want to edit, so nothing gets slower to reach.
   const editArgs = "'" + escJs(e.id) + "',";
   // `titled` is false where the cell already carries its own title (name, notes).
@@ -228,52 +228,37 @@ function renderExpRow(e) {
     + ' onclick="event.stopPropagation();cancelRowClick();'
     + fn + '(' + editArgs + "this.closest('.editable-cell'))\">&#9998;</span>";
 
-  // Tags/studies draw at most CHIP_CELL_MAX chips. An uncapped list kept growing
-  // the cell until the chips spilled past the fixed column width — and since a
-  // later <td> paints over an earlier one's overflow, the trailing hover pencil
-  // (the *only* one-click way into the editor) ended up covered and unclickable.
-  // That left a single click on the cell as the sole remaining target, which by
-  // design opens the run — so an over-tagged row became impossible to edit.
-  // The `+N` chip is itself a one-click way in, so the affordance survives
-  // however many tags a run carries.
-  const chipCell = (items, fn, prefix, style) => {
-    const list = items || [];
-    if (!list.length) return '<span style="color:var(--muted)">--</span>';
-    const st = style ? ' style="' + style + '"' : '';
-    let html = list.slice(0, CHIP_CELL_MAX)
-      .map(t => '<span class="tag"' + st + '>' + esc(prefix + t) + '</span>').join('');
-    const rest = list.length - CHIP_CELL_MAX;
-    if (rest > 0) {
-      html += '<span class="tag tag-more" title="'
-        + esc(list.slice(CHIP_CELL_MAX).map(t => prefix + t).join(', ')) + ' — click to edit"'
-        + ' onclick="event.stopPropagation();cancelRowClick();'
-        + fn + '(' + editArgs + "this.closest('.editable-cell'))\">+" + rest + '</span>';
-    }
-    return html;
-  };
-
   // Pre-compute cell content for all possible columns
   const cells = {
     pin: '<td' + hlBorder + ' onclick="event.stopPropagation()"><button class="pin-btn' + (isPinned?' pinned':'') + '" onclick="togglePin(\'' + e.id + '\')" title="' + (isPinned?'Unpin':'Pin') + '">' + (isPinned?'\u2605':'\u2606') + '</button></td>',
     cb: '<td onclick="event.stopPropagation()"><label style="display:flex;align-items:center;justify-content:center;cursor:pointer;padding:4px"><input type="checkbox" ' + (isSelected?'checked':'') + ' onclick="toggleSelection(\'' + e.id + '\')" title="Select" style="cursor:pointer"></label></td>',
     id: '<td class="truncate-cell">' + e.id.slice(0,6) + '</td>',
-    // Middle-ellipsis, not head-truncation: an auto name's distinguishing part
-    // (`…__lr0.01__2aac1081`) is its tail, so cutting the tail made every row
-    // in a rerun burst read identically.
-    name: '<td class="truncate-cell">' + (e.name_is_auto ? '<span class="auto-name-badge" title="Auto-generated name — double-click to rename">auto</span>' : '') + _refBadgeHtml(e.id) + '<span class="editable-cell" data-rename-slot="' + e.id + '" title="' + esc(e.name) + '"' + editOn('startInlineRename', false) + '>' + tableNameHtml(e, nameCellMaxChars(e.name_is_auto)) + editIcon('startInlineRename') + '</span></td>',
+    // Wrapped, never cut: an auto name's distinguishing part is in its middle
+    // or tail, and any truncation made the rows of a sweep read identically.
+    name: '<td class="name-cell">' + (e.name_is_auto ? '<span class="auto-name-badge" title="Auto-generated name — double-click to rename">auto</span>' : '') + _refBadgeHtml(e.id) + '<span class="editable-cell" data-rename-slot="' + e.id + '" title="' + esc(e.name) + '"' + editOn('startInlineRename', false) + '>' + tableNameHtml(e, nameCellMaxChars(e.name_is_auto)) + editIcon('startInlineRename') + '</span></td>',
     status: '<td class="truncate-cell status-' + e.status + '">' + e.status + '</td>',
-    tags: '<td class="tags-cell wrap-cell editable-cell"' + editOn('startInlineTag') + '>' + chipCell(e.tags, 'startInlineTag', '#', '') + editIcon('startInlineTag') + '</td>',
-    studies: '<td class="tags-cell wrap-cell editable-cell"' + editOn('startInlineStudy') + '>' + chipCell(e.studies, 'startInlineStudy', '', 'background:rgba(44,90,160,0.1);color:var(--blue)') + editIcon('startInlineStudy') + '</td>',
+    // Studies then tags, at most two lines, with `+ label` on every row. The
+    // cell is not an editor: a label filters, the buttons open the box.
+    labels: '<td class="labels-cell">' + labelsCellHtml(e) + '</td>',
     stage: '<td class="wrap-cell stage-cell editable-cell"' + editOn('startInlineStage') + '>' + (e.stage != null ? '<span style="font-weight:600">' + esc(String(e.stage)) + '</span>' + (e.stage_name ? ' <span style="color:var(--muted)">\u00b7</span> <span style="color:var(--muted)">' + esc(e.stage_name) + '</span>' : '') : '<span style="color:var(--muted)">--</span>') + editIcon('startInlineStage') + '</td>',
     notes: '<td class="truncate-cell notes-cell-expanded editable-cell" title="' + esc(e.notes||'') + '"' + editOn('startInlineNote', false) + '>' + (e.notes ? esc(notesSummary(e.notes).slice(0,60)) : '<span style="color:var(--muted)">--</span>') + editIcon('startInlineNote') + '</td>',
     primary: _primaryCellHtml(e),
     metrics: (function() {
       const parts = [];
-      for (const [k, m] of Object.entries(e.metrics || {}).slice(0, 3)) {
+      // A metric named like a setting (a scheduler's logged `lr`) goes last and
+      // says it was logged: shown as `lr=0.000` it read as the learning rate
+      // the run was started with, which is the setting, not this.
+      const shadows = new Set(Object.keys(e.params || {}).map(k => k.replace(/^-+/, '')));
+      const keys = Object.keys(e.metrics || {})
+        .sort((a, b) => shadows.has(a) - shadows.has(b)).slice(0, 3);
+      for (const k of keys) {
+        const m = e.metrics[k];
         const v = typeof m === 'object' ? m.value : m;
         const src = typeof m === 'object' ? m.source : 'auto';
         const color = src === 'manual' ? 'var(--tl-metric)' : src === 'pipeline' ? 'var(--green)' : 'var(--blue)';
-        parts.push('<span style="color:' + color + '" title="' + esc(k) + ' (' + src + ')">' + esc(abbrevMetric(k).split('/').pop()) + '</span>=' + (typeof v === 'number' ? v.toFixed(3) : esc(String(v))) + miniSpark((e.sparklines||{})[k]));
+        const logged = shadows.has(k) ? ' <span class="metric-logged">logged</span>' : '';
+        const title = esc(k) + ' (' + src + ')' + (shadows.has(k) ? ' — a logged metric, not the setting of the same name' : '');
+        parts.push('<span style="color:' + color + '" title="' + title + '">' + esc(abbrevMetric(k).split('/').pop()) + logged + '</span>=' + (typeof v === 'number' ? esc(fmtCellNum(v)) : esc(String(v))) + miniSpark((e.sparklines||{})[k]));
       }
       return '<td class="truncate-cell" style="font-size:13px">' + (parts.join(', ') || '<span style="color:var(--muted)">--</span>') + '</td>';
     })(),
@@ -290,7 +275,7 @@ function renderExpRow(e) {
   };
 
   let tds = '';
-  for (const colId of visibleCols) {
+  for (const colId of renderedCols()) {
     if (cells[colId] !== undefined) { tds += cells[colId]; continue; }
     // Param column (`param:<key>`): render the value straight from the run's
     // captured params, so a sweep's varying hyperparameters are visible in the
@@ -358,6 +343,54 @@ function _paramCellHtml(e, key) {
     + esc(text.length > 24 ? text.slice(0, 24) + '…' : text) + '</td>';
 }
 
+// ── "Which number decides?" ───────────────────────────────────────────────
+// While no primary metric is configured, every ranking (Result column, sort,
+// the Matrix's best run) runs on a guess, marked only by a small grey tag the
+// reader may never notice. The list asks once, naming the likely evaluation
+// metric as a one-click answer at the level it states (the whole project) and
+// offering the full picker for anything else. Dismissed per project.
+function _pmBannerDismissKey() { return 'exptrack-pm-banner-dismissed:' + (_activeProjectId || ''); }
+
+function renderPrimaryMetricBanner(exps) {
+  const el = document.getElementById('pm-banner');
+  if (!el) return;
+  const guessed = (exps || []).filter(e => (e.primary_metric || {}).source === 'heuristic');
+  const keys = [...new Set((exps || []).flatMap(e => Object.keys(e.metrics || {})))];
+  if (!guessed.length || !keys.length || _storageGet(_pmBannerDismissKey()) === '1') {
+    el.style.display = 'none';
+    el.innerHTML = '';
+    return;
+  }
+  const guess = consensusMetricKey(guessed);
+  // Never offer a logged setting (a scheduler's `lr`) as what decides a run.
+  const suggest = suggestPrimaryMetricKey(keys.filter(k => !metricShadowsSetting(k, exps))) || guess;
+  const goal = metricGoodDirection(suggest) < 0 ? 'min' : 'max';
+  el.innerHTML = '<span class="pm-banner-text">Runs are ranked by <b>' + esc(guess)
+    + '</b>, a guess. Which number tells you a run is better?</span>'
+    + '<button class="action-btn pm-banner-use" onclick="usePrimaryMetricForProject(\''
+    + escJsAttr(suggest) + '\',\'' + goal + '\')" title="Set the primary metric for every run in this project">Use '
+    + esc(suggest) + ' (' + (goal === 'min' ? 'lower' : 'higher') + ' is better)</button>'
+    + '<button class="action-btn" onclick="openPrimaryMetricPickerFromBanner(this)">Choose another…</button>'
+    + '<button class="pm-banner-close" onclick="dismissPrimaryMetricBanner()" title="Hide this for this project" aria-label="Dismiss">&times;</button>';
+  el.style.display = '';
+}
+
+async function usePrimaryMetricForProject(key, goal) {
+  await _savePrimaryMetric({key, goal, level: 'project', study: '', run: ''});
+}
+
+function openPrimaryMetricPickerFromBanner(anchor) {
+  const exps = getFilteredExperiments();
+  const keys = [...new Set(exps.flatMap(e => Object.keys(e.metrics || {})))];
+  const guessed = exps.filter(e => (e.primary_metric || {}).source === 'heuristic');
+  openPrimaryMetricPicker(anchor, {keys, current: {key: consensusMetricKey(guessed), source: 'heuristic'}});
+}
+
+function dismissPrimaryMetricBanner() {
+  _storageSet(_pmBannerDismissKey(), '1');
+  renderPrimaryMetricBanner([]);
+}
+
 function _emptyStateHtml() {
   const total = (allExperiments || []).length;
   if (!total) {
@@ -367,7 +400,7 @@ function _emptyStateHtml() {
       '<div class="empty-state-msg">Run a script with <code>exptrack run train.py</code>, ' +
       'or start one from a notebook, to see it here.</div></div>';
   }
-  const hasFilters = !!(currentFilter || searchQuery || tagFilter || studyFilter ||
+  const hasFilters = !!(currentFilter || searchQuery || hasLabelFilter() ||
     autoNamedOnly || (dateRange && dateRange !== 'all' && dateRange !== ''));
   // Failed runs are hidden by their own control, not by any of the filter
   // controls — so when every loaded run failed, "no match" plus a Clear-filters
@@ -396,12 +429,12 @@ function _emptyStateHtml() {
 }
 
 function clearAllFilters() {
-  currentFilter = ''; searchQuery = ''; tagFilter = ''; studyFilter = '';
+  currentFilter = ''; searchQuery = ''; tagFilters.clear(); studyFilters.clear(); persistLabelFilters();
   autoNamedOnly = false; dateRange = '';
   localStorage.setItem('exptrack-auto-named-only', 'false');
   localStorage.setItem('exptrack-date-range', '');
   const si = document.getElementById('search-input'); if (si) si.value = '';
-  if (typeof syncFilterControls === 'function') syncFilterControls();
+  syncFilterControls();
   renderStatusChips();
   loadExperiments();
 }
@@ -415,22 +448,27 @@ function renderExperiments() {
   const tbody = document.getElementById('exp-body');
   if (!tbody) { restoreRename(); return; }
   syncAutoParamColumns();
-  renderFilterBar();
+  // The panel and the study header describe the list, so they are drawn with
+  // it: search, hide, page load and the live poll come through here, not
+  // through rerender(), and a header drawn only there went stale.
+  renderLabelPanel();
+  renderStudyHeader();
   // Re-run the header so empty-column collapsing tracks the rows now in view
-  // (a filter change can empty or re-populate Tags/Studies/Stage/Notes).
+  // (a filter change can empty or re-populate Stage/Notes/Changes; Labels always shows).
   renderTableHeader(exps);
   updateSortHeaders();
   renderTableActionsBar();
+  renderPrimaryMetricBanner(exps);
 
   if (!exps.length) {
-    tbody.innerHTML = '<tr class="exp-empty-row"><td colspan="' + visibleCols.length + '">' +
+    tbody.innerHTML = '<tr class="exp-empty-row"><td colspan="' + renderedCols().length + '">' +
       _emptyStateHtml() + '</td></tr>';
     restoreRename();
     return;
   }
 
   const moreRow = expHasMore
-    ? '<tr class="exp-loadmore-row"><td colspan="' + visibleCols.length + '">' +
+    ? '<tr class="exp-loadmore-row"><td colspan="' + renderedCols().length + '">' +
       '<button class="btn-secondary" onclick="loadMoreExperiments()">Load more experiments</button>' +
       '</td></tr>'
     : '';
@@ -459,7 +497,7 @@ function renderExperiments() {
     if (groupBy === 'git_commit' && key !== NO_GROUP && items[0].git_branch) {
       groupLabel += ' <span class="group-meta">' + esc(items[0].git_branch) + '</span>';
     }
-    html += '<tr class="group-header" onclick="toggleGroup(\'' + escJsAttr(key) + '\')"><td colspan="' + visibleCols.length + '">';
+    html += '<tr class="group-header" onclick="toggleGroup(\'' + escJsAttr(key) + '\')"><td colspan="' + renderedCols().length + '">';
     html += '<span class="group-toggle">' + (isCollapsed ? '\u25B6' : '\u25BC') + '</span> ';
     html += '<span class="group-label">' + groupLabel + '</span>';
     html += '<span class="group-meta"> \u2014 ' + items.length + ' run' + (items.length > 1 ? 's' : '') + '</span>';

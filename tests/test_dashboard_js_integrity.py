@@ -10,8 +10,7 @@ from __future__ import annotations
 
 import re
 
-from exptrack.dashboard.static import DASHBOARD_HTML
-from exptrack.dashboard.static_parts.js import get_all_js
+from exptrack.dashboard.static import DASHBOARD_HTML, get_all_js
 
 # Identifiers that are legal to call from an inline handler without a local
 # definition: JS keywords/operators and browser globals. Member calls
@@ -279,9 +278,11 @@ def test_compare_does_not_claim_no_code_change_when_a_helper_moved():
 
 def test_auto_refresh_poll_survives_a_failed_request():
     """api() returns null on failure, so `exp.error` threw into the poll's own
-    catch — making one bad poll indistinguishable from a healthy one."""
+    catch — making one bad poll indistinguishable from a healthy one. A missing
+    run is the one without an id: a failed run's `error` is its traceback, and
+    returning on it stopped a crashed run from ever being repainted."""
     body = _poll_source()
-    assert "if (!exp || exp.error) return;" in body
+    assert "if (!exp || !exp.id) return;" in body
     assert "exp.metrics || []" in body
 
 
@@ -528,7 +529,9 @@ def test_multi_compare_tints_by_polarity_not_by_size():
     """
     js = get_all_js()
     body = _js_function_body(js, "function _multiMetricRowHtml(")
-    assert "metricGoodDirection(" in body
+    # metricJudgedDirection is metricGoodDirection plus "a logged setting has none".
+    assert "metricJudgedDirection(" in body
+    assert "metricGoodDirection(" in _js_function_body(js, "function metricJudgedDirection(")
     assert "metricMoved(" in body, "the tint needs the same epsilon the cells print at"
     for fn in ("function _renderMultiComparison(", "function renderMatrixInlineCompare("):
         assert "_multiMetricTableHtml(" in _js_function_body(js, fn), \
@@ -1502,7 +1505,7 @@ def test_a_run_outside_the_page_is_fetched_against_its_own_project():
     # rides in the query for /api/file/ — the project travels the same way.
     fu = _js_function_body(js, "function fileUrl(")
     assert "project=" in fu and "projectId" in fu
-    cell = _js_function_body(js, "function _imageCellHtml(")
+    cell = _js_function_body(js, "function _cmpImageCol(")
     assert "fileUrl(img.path, img._project)" in cell
     # ...and the optional project argument is what makes every existing
     # one-argument call unchanged.
@@ -1533,10 +1536,10 @@ def test_a_compare_column_names_the_project_only_when_the_set_spans_them():
     spans = _js_function_body(js, "function _cmpSpansProjects(")
     assert "project_id" in spans and "size > 1" in spans
     label = _js_function_body(js, "function _cmpRunLabel(")
-    # Middle-ellipsis, never a head truncation: auto-named runs differ in the
-    # tail, which is exactly what a head cut would hide.
+    # Never cut: auto-named runs differ in the middle or the tail, and the
+    # header wraps instead (compare.css).
     assert "_cmpColName(" in label and "project_name" in label
-    assert "midEllipsis(" in _js_function_body(js, "function _cmpColName(")
+    assert "midEllipsis(" not in _js_function_body(js, "function _cmpColName(")
     # The chips naming staged runs resolve a qualified id in its own project's
     # cache rather than failing to find it in the page's.
     chip = _js_function_body(js, "function _cmpLabelFor(")
@@ -1715,7 +1718,7 @@ def test_a_collapsed_rail_still_names_its_own_opener():
     assert 'class="collapse-strip"' in DASHBOARD_HTML
     assert "Show the run list" in DASHBOARD_HTML
     assert "collapse-strip-label" in DASHBOARD_HTML
-    from exptrack.dashboard.static_parts.css import get_all_css
+    from exptrack.dashboard.static import get_all_css
     css = get_all_css()
     for cls in ("collapse-strip-icon", "collapse-strip-label", "collapse-strip-count",
                 "header-project-label", "header-project-problem"):
@@ -1861,7 +1864,9 @@ def _run_js(src: str):
     node = shutil.which("node")
     if not node:
         pytest.skip("node is not installed")
-    out = subprocess.run([node, "-e", src], capture_output=True, text=True,
+    # Through stdin, not `-e`: Windows caps a command line at 32k characters,
+    # and the whole of labels.js is past that.
+    out = subprocess.run([node, "-"], input=src, capture_output=True, text=True,
                          timeout=30, encoding="utf-8")
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -2528,3 +2533,1773 @@ def test_show_code_changes_opens_below_a_button_row_that_stays_put():
     for fn in ("function _codeChangesHtml(",):
         assert "_wcCodeBlockHtml(" in _js_function_body(js, fn)
     assert "_wcCodeBlockHtml(prevByScript.id, exp.id)" in js
+
+
+def test_auto_name_parser_reads_both_shapes():
+    """The table leads with an auto name's settings and drops its date (the
+    Started column has it). The new shape joins everything with single
+    underscores, so it is split only with the run's script in hand; without
+    one it is left whole rather than misread."""
+    js = get_all_js()
+    src = "\n".join(_js_function_body(js, d) + "\n}"
+                    for d in ("function pathBase(", "function autoNameParts("))
+    consts = "\n".join(l for l in js.splitlines() if l.startswith(
+        ("const _AUTO_NAME_RE", "const _NEW_NAME_DATE_RE", "const _NEW_NAME_UID_RE")))
+    got = _run_js(consts + "\n" + src + """
+      console.log(JSON.stringify([
+        autoNameParts('12.10.26_train_lam0.1_a3f2'),
+        autoNameParts('train__lr0.01__a3f25b1c'),
+        autoNameParts('12.10.26_train_lr0.01_bs128_199c', 'C:\\\\proj\\\\train.py'),
+        autoNameParts('train_a3f2', 'train.py'),
+        autoNameParts('12.10.26_other_lr1_a3f2', 'train.py'),
+      ]));""")
+    assert got[0] is None
+    assert got[1]["uid"] == "a3f25b1c"
+    assert got[2] == {"date": "12.10.26", "script": "train",
+                      "params": "lr0.01_bs128", "uid": "199c"}
+    assert got[3] == {"date": "", "script": "train", "params": "", "uid": "a3f2"}
+    assert got[4] is None
+
+
+def _date_range_helpers() -> str:
+    js = get_all_js()
+    fns = "\n".join(_js_function_body(js, decl) + "\n}" for decl in (
+        "function expDate(", "function dayKeyOf(", "function inDateRange(",
+        "function customRangeLabel(", "function _rangeKey(", "function _parseCustomRange("))
+    # Day boundaries are local time; pin the zone so the test means one thing.
+    return "process.env.TZ = 'UTC';\nlet currentTimezone = '';\n" + fns
+
+
+def test_date_range_yesterday_and_custom_are_whole_local_days():
+    got = _run_js(_date_range_helpers() + """
+      const now = new Date('2026-12-10T15:00:00Z');
+      const c = 'custom:2026-11-09:2026-11-13';
+      console.log(JSON.stringify([
+        inDateRange('2026-12-09T23:59:00', 'yesterday', now),
+        inDateRange('2026-12-10T00:00:00', 'yesterday', now),
+        inDateRange('2026-11-09T00:00:00', c, now),
+        inDateRange('2026-11-13T23:59:00', c, now),
+        inDateRange('2026-11-14T00:00:00', c, now),
+        inDateRange('2026-11-08T23:59:00', c, now),
+        inDateRange('2026-11-11T12:00:00', 'custom:2026-11-13:2026-11-09', now),
+        inDateRange('2020-01-01T00:00:00', 'custom:garbage', now),
+        inDateRange('2026-12-10T08:00:00', 'today', now),
+        inDateRange('2026-12-01T08:00:00', '7d', now),
+        _rangeKey(c), _rangeKey('7d'),
+        customRangeLabel(c), customRangeLabel('custom:2025-12-30:2026-01-02'),
+      ]));""")
+    assert got[:10] == [True, False, True, True, False, False, True, True, True, False]
+    assert got[10:12] == ["custom", "7d"]
+    assert got[12] == "Nov 9 – Nov 13"
+    assert got[13] == "Dec 30, 2025 – Jan 2, 2026"
+
+
+def test_a_saved_custom_range_loads_older_runs_on_boot():
+    """A custom range restored from localStorage must page in the runs it
+    covers, as choosing it does — else a reload shows part of the range."""
+    body = _js_function_body(get_all_js(), "function _bootProjectData(")
+    assert "_loadBackTo(dateRange)" in body
+
+
+# ── Rail: the open run, readable names, compare from where you are ──────────
+
+def _rail_helpers() -> str:
+    js = get_all_js()
+    fns = "\n".join(_js_function_body(js, decl) + "\n}" for decl in (
+        "function esc(", "function escJs(", "function escJsAttr(", "function _wrapNameHtml(",
+        "function _railWithOpenRun(", "function _openRunCompareTargets(",
+        "function _renderExpCard("))
+    stubs = ("let selectedIds = new Set();\n"
+             "function getHighlightStudy() { return null; }\n"
+             "function fmtDur() { return '1m'; }\nfunction fmtDt() { return 'd'; }\n")
+    return stubs + fns
+
+
+def test_rail_helpers_pin_and_targets():
+    got = _run_js(_rail_helpers() + """
+      const a = {id: 'a'}, b = {id: 'b'}, c = {id: 'c'};
+      const r1 = _railWithOpenRun([a, b], [a, b, c], 'a');
+      const r2 = _railWithOpenRun([a, b], [a, b, c], 'c');
+      const r3 = _railWithOpenRun([a, b], [a, b], 'zz');
+      const r4 = _railWithOpenRun([a, b], [a, b, c], '');
+      console.log(JSON.stringify([
+        r1.pinned, r2.pinned && r2.pinned.id, r3.pinned, r4.pinned,
+        _openRunCompareTargets('a', new Set(['b', 'a', 'c'])),
+        _openRunCompareTargets('a', new Set(['a'])),
+        _openRunCompareTargets('', new Set(['b'])),
+        _wrapNameHtml('12.10.26_train_<x>'),
+      ]));""")
+    assert got[:4] == [None, "c", None, None]
+    assert got[4] == ["a", "b", "c"]
+    assert got[5] == ["a"]
+    assert got[6] == []
+    assert got[7] == "12.10.26_<wbr>train_<wbr>&lt;x&gt;"
+
+
+def test_rail_card_marks_the_open_run_and_offers_compare_on_others():
+    got = _run_js(_rail_helpers() + """
+      const e = (id) => ({id, name: 'run_' + id, name_is_auto: true, status: 'done',
+                          tags: [], studies: [], git_branch: 'main', duration_s: 1,
+                          created_at: '2026-12-10'});
+      console.log(JSON.stringify([
+        _renderExpCard(e('a1'), 'a1'), _renderExpCard(e('b2'), 'a1'),
+        _renderExpCard(e('b2'), '')]));""")
+    open_card, other, none_open = got
+    assert "auto-name-badge" not in open_card + other + none_open
+    assert "exp-card active" in open_card and "exp-card active" not in other
+    assert "compareWithOpenRun" not in open_card
+    assert "compareWithOpenRun('b2')" in other
+    assert "compareWithOpenRun" not in none_open
+    # The open run's card doesn't close the run it marks.
+    assert "showDetail('a1')" not in open_card and "_revealOpenRun()" in open_card
+    assert "run_<wbr>b2" in other
+
+
+def test_rail_and_compare_wiring():
+    js = get_all_js()
+    body = lambda d: _js_function_body(js, d)  # noqa: E731
+    assert "_openRunCompareTargets" in body("function renderSidebarActionsBar(")
+    assert "Compare with open run" in body("function renderSidebarActionsBar(")
+    assert "_revealOpenRun" in body("async function refreshDetail(")
+    assert "_revealOpenRun" in body("function toggleSidebar(")
+    assert "Back to run" in body("function _setCompareOrigin(")
+    assert "'run'" in body("function closeCompareView(")
+    hdr = body("function _detailHeaderHtml(")
+    assert "Compare with other runs" in hdr and "openCompareWithPicker" in hdr
+    assert "'run'" in body("function openCompareWithPicker(")
+    assert "'run'" in body("async function compareWithOpenRun(")
+
+
+def test_rail_review_fixes():
+    import re as _re
+
+    from exptrack.dashboard.static import get_all_css
+    js = get_all_js()
+    body = lambda d: _js_function_body(js, d)  # noqa: E731
+    # Back to run replaces the history entry, as the matrix's Back does.
+    close = body("function closeCompareView(")
+    assert "refreshDetail(id, {keepSidebar: true})" in close
+    # Every view that takes the canvas clears the rail's mark.
+    assert "renderExpList()" in body("function releaseCanvas(")
+    # Compare with the picked runs only from the run when it is among them.
+    assert "ids.includes(id)" in body("function openCompareWithPicker(")
+    # The hover button takes no width and stays in the tab order.
+    css = get_all_css()
+    rule = _re.search(r"\.exp-card-cmp \{([^}]*)\}", css).group(1)
+    assert "position: absolute" in rule and "visibility" not in rule
+    # No run is "open" until its data has loaded under its full id.
+    got = _run_js(_js_function_body(js, "function _openRunId(") + "\n}\n" + """
+      let currentDetailId = 'ab12', _detailLoadedId = '';
+      const document = {getElementById: () => ({style: {display: ''}}),
+                        body: {classList: {contains: () => false}}};
+      const a = _openRunId();
+      _detailLoadedId = 'ab12';
+      console.log(JSON.stringify([a, _openRunId()]));""")
+    assert got == ["", "ab12"]
+
+
+def test_rail_selection_bar_leaves_room_for_the_list():
+    """Ticking a run must not squeeze the rail's run list away: the bulk
+    actions sit behind "More actions", only Compare stays out front."""
+    body = _js_function_body(get_all_js(), "function renderSidebarActionsBar(")
+    assert "_railMoreOpen" in body and "toggleRailMoreActions()" in body
+    more = body.index("_railMoreOpen ?")
+    for action in ("openLabelBox(", "openBulkPrune()", "bulkCompact()", "sidebarBulkDelete()"):
+        assert body.index(action) > more, action
+    assert body.index("Compare with open run") < more
+
+
+def test_search_matches_every_word_and_reads_tag_and_study_tokens():
+    """`#tag` and `study:name` narrow to labels; plain words must all match.
+    The whole query used to be one substring, so `#baseline` matched nothing
+    and `baseline lr0.01` matched nothing either."""
+    js = get_all_js()
+    helpers = "\n".join(_js_function_body(js, d) + "\n}" for d in (
+        "function parseSearchQuery(", "function runMatchesSearch("))
+    got = _run_js(helpers + r"""
+      const runs = [
+        {id: 'a1', name: 'lr0.01_bs64', tags: ['baseline'], studies: ['ablation'], params: {lr: 0.01}},
+        {id: 'b2', name: 'lr0.1_bs64', tags: ['baseline'], studies: [], params: {lr: 0.1}},
+        {id: 'c3', name: 'lr0.01_bs128', tags: [], studies: ['ablation'], params: {lr: 0.01}},
+      ];
+      const q = s => runs.filter(e => runMatchesSearch(e, parseSearchQuery(s))).map(e => e.id);
+      console.log(JSON.stringify([q('#baseline'), q('study:ablation #baseline'),
+        q('baseline lr0.01'), q('bs128 ablation'), q('#nosuch')]));""")
+    assert got == [["a1", "b2"], ["a1"], ["a1"], ["c3"], []]
+
+
+def test_tag_and_study_filters_combine():
+    """Picking a study must not drop the tag already picked: tags are any-of,
+    the study narrows them, and the list filters through one predicate."""
+    js = get_all_js()
+    body = _js_function_body(js, "function getFilteredExperiments(")
+    assert "labelFilterMatch(e, tagFilters, studyFilters)" in body
+    toggle = _js_function_body(js, "function toggleLabelFilter(")
+    assert ".clear()" not in toggle
+
+
+def test_labels_column_is_never_hidden_for_being_empty():
+    """The empty Labels cell is where the first label is added (`+ label`)."""
+    js = get_all_js()
+    m = re.search(r"const COLLAPSIBLE_COLS = \[([^\]]*)\]", js)
+    assert m and "'labels'" not in m.group(1)
+    assert "class=\"lbl-add\"" in js
+
+
+def test_one_labels_column_replaces_tags_and_studies():
+    js = get_all_js()
+    cols = js[js.index("const ALL_COLUMNS = ["):]
+    cols = cols[:cols.index("];")]
+    assert "id: 'labels', label: 'Labels'" in cols
+    assert "id: 'tags'" not in cols and "id: 'studies'" not in cols
+    row = _js_function_body(js, "function renderExpRow(", strip_comments=True)
+    assert "labelsCellHtml(e)" in row
+    assert "startInlineTag" not in row and "startInlineStudy" not in row
+    assert "tags:" not in row and "studies:" not in row
+    # The run page draws the same list, in the area the L key anchors to.
+    detail = _js_function_body(js, "async function refreshDetail(", strip_comments=True)
+    assert "labelsCellHtml(exp, {page: true})" in detail
+    assert "detail-labels-area" in detail
+    for gone in ("function deleteTagInline(", "function deleteStudyInline(",
+                 "function startInlineTag(", "function startInlineStudy(",
+                 "function createTagInput(", "function createStudyInput(",
+                 "function startInlineItems(", "function createItemInput(",
+                 "const CHIP_CELL_MAX"):
+        assert gone not in js, gone
+
+
+def test_saved_tags_and_studies_columns_become_labels():
+    body = _js_function_body(get_all_js(), "function migrateSavedCols(") + "\n}"
+    got = _run_js(body + r"""
+      console.log(JSON.stringify([
+        migrateSavedCols(['name', 'tags', 'status', 'studies']),
+        migrateSavedCols(['name', 'studies', 'stage']),
+        migrateSavedCols(['name', 'status']),
+        migrateSavedCols(['labels', 'tags', 'name']),
+      ]));""")
+    assert got == [["name", "labels", "status"], ["name", "labels", "stage"],
+                   ["name", "status"], ["labels", "name"]]
+
+
+def _labels_cell_js() -> str:
+    js = get_all_js()
+    fns = ("function esc(", "function escJs(", "function escJsAttr(",
+           "function labelCellFit(", "function _labelChipInner(", "function labelsCellHtml(",
+           "function labelSortKey(")
+    return (_labels_js() + "\n" + "\n".join(_js_function_body(js, d) + "\n}" for d in fns)
+            + "\nconst LABEL_CELL_LINES = 2;\nconst LABEL_CELL_PAD = 5;\n"
+            + "let tagFilters = new Set(), studyFilters = new Set();\n"
+            + "function getColWidth() { return 180; }\n"
+            + "function renderedColWidth() { return 180; }\n")
+
+
+def test_labels_cell_fits_two_lines_and_counts_the_rest():
+    got = _run_js(_labels_cell_js() + r"""
+      console.log(JSON.stringify([
+        labelCellFit(['a', 'b'], 20, 2),
+        labelCellFit(['aaaaaaaaaa', 'bbbbbbbbbb', 'cccccccccc', 'dddddddddd'], 20, 2),
+        labelCellFit(['a very long study name indeed', 'x', 'y', 'zzzzzzzzzzzzzzz'], 20, 2),
+        labelCellFit([], 20, 2),
+      ]));""")
+    assert got == [2, 2, 3, 0]
+
+
+def test_labels_cell_draws_studies_then_tags_with_a_visible_add():
+    got = _run_js(_labels_cell_js() + r"""
+      const many = {id: "r'1", studies: ["O'Neil"], tags: ['a"b', '<b>', 'café',
+        't1', 't2', 't3', 't4', 't5', 't6', 't7', 't8']};
+      const h = labelsCellHtml(many);
+      const none = labelsCellHtml({id: 'r2', studies: [], tags: []});
+      const page = labelsCellHtml(many, {page: true});
+      console.log(JSON.stringify({
+        order: h.indexOf('O&#39;Neil') >= 0 && h.indexOf('O&#39;Neil') < h.indexOf('a&quot;b'),
+        noHash: !/>#/.test(h) && !/>#/.test(page),
+        escaped: h.includes('&lt;b&gt;') && !h.includes('<b>'),
+        study: h.includes("selectStudy("), tag: h.includes("toggleLabelFilter('tag'"),
+        stop: (h.match(/cancelRowClick\(\)/g) || []).length,
+        add: h.includes('class="lbl-add"') && h.includes('openLabelBox(['),
+        more: /class="lbl-more"[^>]*>\+\d+</.test(h),
+        noneAdd: none.includes('class="lbl-add"') && !none.includes('lbl-more'),
+        pageAll: (page.match(/class="lbl[ "]/g) || []).length,
+        pageNoMore: !page.includes('lbl-more') && page.includes('class="lbl-add"'),
+        pageNoFilter: !page.includes('toggleLabelFilter') && !page.includes('selectStudy'),
+      }));""")
+    assert got["order"] and got["noHash"] and got["escaped"]
+    assert got["study"] and got["tag"] and got["add"] and got["more"]
+    assert got["stop"] >= 3
+    assert got["noneAdd"] and got["pageNoMore"] and got["pageNoFilter"]
+    assert got["pageAll"] == 12
+
+
+def test_labels_sort_by_first_study_then_first_tag_empty_last():
+    got = _run_js(_labels_cell_js() + r"""
+      console.log(JSON.stringify([
+        labelSortKey({studies: ['B'], tags: ['z']}) > labelSortKey({studies: ['a'], tags: ['z']}),
+        labelSortKey({studies: ['a'], tags: ['Y']}) > labelSortKey({studies: ['a'], tags: ['x']}),
+        labelSortKey({studies: [], tags: []}),
+        labelSortKey({studies: ['a'], tags: []}) !== null,
+      ]));""")
+    assert got == [True, True, None, True]
+    js = get_all_js()
+    assert "case 'labels':" in _js_function_body(js, "function getFilteredExperiments(")
+
+
+def test_compare_chip_keeps_a_typed_name_whole():
+    """Only an auto-generated name loses its leading date in a chip."""
+    body = _js_function_body(get_all_js(), "function _cmpChipHtml(")
+    assert "name_is_auto" in body and "_NEW_NAME_DATE_RE" in body
+
+
+def test_matrix_sections_paint_only_the_newest_answer():
+    body = _js_function_body(get_all_js(), "async function loadMxSection(")
+    assert "seq !== sec._seq" in body and "_inflight" in body
+
+
+def test_full_diff_link_switches_to_overview():
+    body = _js_function_body(get_all_js(), "function openWhatChangedCard(")
+    assert "switchDetailTab('overview'" in body
+
+
+def test_a_logged_setting_is_never_judged_better():
+    """A metric named like a setting (a scheduler's logged `lr`) was tinted
+    green/red in Compare, ringed "best" in Metric spread and coloured in vs
+    previous, as if a higher learning rate were a better result. Every surface
+    that judges a metric asks metricJudgedDirection, which gives it no
+    direction (0) until the user sets one, and the delta visual shows a 0 move
+    unjudged."""
+    js = get_all_js()
+    judged = _js_function_body(js, "function metricJudgedDirection(")
+    assert "metricShadowsSetting(" in judged and "_metricPolarityOverrides()" in judged
+    assert "gd === 0" in _js_function_body(js, "function _deltaVisual(")
+    for fn in ("function _multiMetricRowHtml(", "function _multiSpreadHtml(",
+               "function toggleSpreadChart("):
+        assert "metricJudgedDirection(" in _js_function_body(js, fn), fn
+    assert "c.logged_setting" in _js_function_body(js, "function _vsChipsHtml(")
+
+
+def _labels_js() -> str:
+    js = get_all_js()
+    fns = ("function _labelField(", "function labelColorIndex(", "function labelSwatchHtml(",
+           "function labelNormKey(", "function findNearDuplicate(",
+           "function labelLibrary(", "function orderLibrary(",
+           "function labelTriState(",
+           "function isUserParamKey(", "function isParamColCandidate(",
+           "function paramColCandidates(", "function studySummary(",
+           "function pathBase(")
+    # The constants come from the shipped source, never re-declared here.
+    import re
+    consts = "".join(
+        m.group(0) + "\n" for m in re.finditer(
+            r"^const (?:LABEL_PANEL_TAGS|LABEL_PANEL_STUDIES|LABEL_BOX_MAX_ROWS"
+            r"|LEGACY_INTERNAL_PARAM_KEYS|STUDY_HEADER_SETTINGS|STUDY_SEED_RE) =.*;$",
+            js, re.M))
+    return consts + "\n".join(_js_function_body(js, d) + "\n}" for d in fns)
+
+
+def test_study_summary_describes_the_whole_study():
+    got = _run_js(_labels_js() + r"""
+      const exps = [];
+      for (const lr of [0.0003, 0.003, 0.03]) for (const seed of [0, 1])
+        exps.push({status: 'completed', script: 'train.py',
+                   params: {lr, seed, model: 'resnet', _hidden: 1}});
+      exps[0].status = 'failed';
+      console.log(JSON.stringify([
+        studySummary(exps, 6, 'lr sweep'),
+        studySummary(exps, 4).parts.slice(0, 2),
+        studySummary(exps.slice(0, 1), 1).parts[0],
+        studySummary([{status: 'completed', params: {s: 1}}], 1).parts,
+      ]));
+    """)
+    full, narrowed, one, lone = got
+    assert full["title"] == "lr sweep"
+    for want in ("6 runs", "train.py", "model resnet", "lr 0.0003\u20130.03",
+                 "2 seeds", "1 failed"):
+        assert want in full["parts"], (want, full["parts"])
+    assert not any("_hidden" in p for p in full["parts"])
+    assert "showing" not in " ".join(full["parts"])
+    assert narrowed == ["6 runs", "showing 4"]
+    assert one == "1 run"
+    assert lone[0] == "1 run" and "s 1" in lone
+
+
+def test_study_summary_caps_ordering_and_missing_params():
+    got = _run_js(_labels_js() + r"""
+      const exps = [];
+      for (let i = 0; i < 4; i++) exps.push({status: 'completed', params: {
+        a: 'x', b: 'x', c: 'x', d: 'x',          // four constants
+        v1: i, v2: i, v3: i, v4: i,              // four varying numbers
+        seed: i, opt: ['sgd', 'adam'][i % 2]}});
+      const full = studySummary(exps, 4).parts;
+      console.log(JSON.stringify({full}));
+    """)
+    parts = got["full"]
+    consts = [p for p in parts if p in ("a x", "b x", "c x", "d x")]
+    assert len(consts) == 3
+    varying = parts[parts.index(consts[-1]) + 1:]
+    assert len(varying) == 3 and varying[-1] == "4 seeds", varying
+
+
+def test_study_summary_non_numeric_and_missing_vary():
+    got = _run_js(_labels_js() + r"""
+      const opt = [{params: {opt: 'sgd'}}, {params: {opt: 'adam'}},
+                   {params: {opt: 'sgd'}}];
+      const miss = [{params: {k: 1}}, {params: {}}];
+      console.log(JSON.stringify([studySummary(opt, 3).parts,
+                                  studySummary(miss, 2).parts]));
+    """)
+    assert "opt: 2 values" in got[0]
+    # Set on one run and missing on the other: it varies, and says how.
+    assert "k 1 or unset" in got[1], got[1]
+
+
+def test_study_summary_of_two_scripts():
+    """A study of train.py and calibrate.py: the header named both by their
+    full paths (two lines of C:\\Users\\...), and a setting only train.py has
+    read as varying because calibrate.py lacks it: "augment: 1 values",
+    "epochs 10\u201310". A setting is judged over the scripts that have it."""
+    got = _run_js(_labels_js() + r"""
+      const exps = [];
+      for (const seed of [0, 1, 2]) {
+        exps.push({status: 'completed', script: 'C:\\proj\\train.py',
+                   params: {augment: 'none', epochs: 10, lr: seed ? 0.01 : 0.1, seed}});
+        exps.push({status: 'completed', script: '/home/u/proj/calibrate.py',
+                   params: {seed}});
+      }
+      console.log(JSON.stringify(studySummary(exps, 6).parts));
+    """)
+    assert "train.py, calibrate.py" in got, got
+    assert "augment none" in got and "epochs 10" in got, got
+    assert "lr 0.01\u20130.1" in got and "3 seeds" in got, got
+    assert not any("values" in p or "unset" in p for p in got), got
+
+
+def test_study_header_is_rendered_with_the_table():
+    """The header and the panel are drawn where the table is, so every path
+    that repaints the list (search, page load, hide, live poll, a rename or
+    removal through the ⋯) moves them too. Only rerender() drew the header,
+    which left it naming a removed study and saying "showing N" for a list
+    a search had since changed."""
+    js = get_all_js()
+    assert "function renderStudyHeader(" in js
+    body = _js_function_body(js, "function renderExperiments(", strip_comments=True)
+    assert "renderStudyHeader()" in body and "renderLabelPanel()" in body
+    rr = _js_function_body(js, "function rerender(", strip_comments=True)
+    assert "renderStudyHeader()" not in rr and "renderLabelPanel()" not in rr
+    assert "renderExperiments()" in rr
+    for const in ("STUDY_HEADER_SETTINGS", "STUDY_SEED_RE"):
+        assert f"const {const} =" in js
+
+
+def test_study_header_follows_a_filtered_list():
+    js = get_all_js()
+    deps = "".join(_js_function_body(js, d) + "\n}\n" for d in (
+        "function labelFilterMatch(", "function isUserParamKey(", "function isParamColCandidate(",
+        "function paramColCandidates(", "function pathBase("))
+    got = _run_js(_label_panel_js() + "\n" + deps + r"""
+      const el = {style: {display: ''}, innerHTML: ''};
+      const document = {getElementById: id => (id === 'study-header' ? el : null)};
+      let tagFilters = new Set(), studyFilters = new Set(['S']);
+      let allExperiments = [{id: 'a', studies: ['S'], tags: [], params: {}, script: 't.py'},
+                            {id: 'b', studies: ['S'], tags: [], params: {}, script: 't.py'},
+                            {id: 'c', studies: [], tags: [], params: {}, script: 't.py'}];
+      let shown = allExperiments.slice(0, 2);
+      function getFilteredExperiments() { return shown; }
+      renderStudyHeader();
+      const all = el.innerHTML;
+      shown = allExperiments.slice(0, 1);     // a search narrows the list
+      renderStudyHeader();
+      const searched = el.innerHTML;
+      studyFilters.clear();                    // the study was removed via ⋯
+      renderStudyHeader();
+      console.log(JSON.stringify({all, searched, gone: el.innerHTML, hidden: el.style.display}));
+    """)
+    assert "showing 1" not in got["all"] and "showing 2" not in got["all"]
+    assert "showing 1" in got["searched"]
+    assert got["gone"] == "" and got["hidden"] == "none"
+
+
+def test_label_box_enter_hint_says_what_enter_does():
+    """"Enter uses it" was shown whatever was highlighted, and Enter toggles:
+    on a label every run already has, it removes it."""
+    got = _run_js(_label_box_js("[]") + r"""
+      const all = {kind: 'tag', name: 'final', tri: {state: 'all', n: 2, of: 2}};
+      const some = {kind: 'tag', name: 'final', tri: {state: 'some', n: 1, of: 2}};
+      console.log(JSON.stringify({
+        removes: _labelBoxNearHtml('tag', 'final', 'FINAL', all, 0),
+        adds: _labelBoxNearHtml('tag', 'final', 'FINAL', some, 0),
+        moved: _labelBoxNearHtml('tag', 'final', 'FINAL', some, 1),
+      }));
+    """)
+    assert "Enter removes it from these runs" in got["removes"]
+    assert "Enter adds it" in got["adds"] and "removes" not in got["adds"]
+    assert "Enter" not in got["moved"]
+    assert "Enter uses it" not in "".join(got.values())
+    paint = _js_function_body(get_all_js(), "function _labelBoxPaint(")
+    assert "_labelBoxNearHtml(k, o.near, opts.typed, first, b.hi)" in paint
+
+
+def test_label_rename_enter_cannot_submit_twice():
+    body = _js_function_body(get_all_js(), "function _openLabelRename(", strip_comments=True)
+    sub = body[body.index("const submit"):]
+    assert "if (!plan.target || save.disabled) return;" in sub[:sub.index("save.disabled = true")]
+
+
+def test_label_library_survives_a_failed_load():
+    js = get_all_js()
+    got = _run_js(_js_function_body(js, "async function loadAllTags(") + "\n}\n"
+                  + _js_function_body(js, "async function loadAllStudies(") + "\n}\n" + r"""
+      let allKnownTags = [{name: 't', count: 1}], allKnownStudies = [{name: 's', count: 1}];
+      let allKnownStudiesLoaded = true;
+      async function api() { return null; }
+      (async () => {
+        await loadAllTags(); await loadAllStudies();
+        console.log(JSON.stringify([allKnownTags, allKnownStudies]));
+      })();
+    """)
+    assert got == [[{"name": "t", "count": 1}], [{"name": "s", "count": 1}]]
+
+
+def test_labels_cell_estimate_does_not_undercount():
+    """At ~6.5px a character the cell drew more labels than fit, and the
+    clipped ones vanished without a +N."""
+    got = _run_js(_labels_cell_js() + r"""
+      const h = labelsCellHtml({id: 'r', studies: [], tags: ['ab', 'cd', 'ef', 'gh']});
+      const m = h.match(/class="lbl-more"[^>]*>\+(\d+)</);
+      console.log(JSON.stringify(m ? Number(m[1]) : 0));
+    """)
+    # getColWidth() is 180: (180 - 80) / 7.5 = 13 characters, one 7-wide label a line.
+    assert got == 2
+
+
+def test_label_color_is_stable_and_in_range():
+    got = _run_js(_labels_js() + r"""
+      const idx = [];
+      for (let i = 0; i < 200; i++) idx.push(labelColorIndex('tag', 'name' + i));
+      console.log(JSON.stringify({
+        stable: labelColorIndex('tag', 'train') === labelColorIndex('tag', 'train'),
+        inRange: idx.every(n => Number.isInteger(n) && n >= 0 && n <= 7),
+        spread: new Set(idx).size,
+        sw: labelSwatchHtml('tag', 'train').includes('var(--label-c'
+            + labelColorIndex('tag', 'train') + ')'),
+      }));
+    """)
+    assert got["stable"] and got["inRange"] and got["sw"]
+    assert got["spread"] >= 6
+
+
+def test_near_duplicate_catches_case_and_separators():
+    got = _run_js(_labels_js() + r"""
+      console.log(JSON.stringify([
+        findNearDuplicate('FINAL', ['final', 'final-v2']),
+        findNearDuplicate('final v2', ['final-v2']),
+        findNearDuplicate('final', ['final']),
+        findNearDuplicate('finale', ['final']),
+        findNearDuplicate('#Final', ['final']),
+      ]));
+    """)
+    assert got == ["final", "final-v2", None, None, "final"]
+
+
+def test_library_order_pins_then_count():
+    got = _run_js(_labels_js() + r"""
+      const exps = [];
+      for (let i = 0; i < 8; i++) exps.push({tags: ['train']});
+      for (let i = 0; i < 3; i++) exps.push({tags: ['final']});
+      const lib = labelLibrary('tag', exps).concat([{kind: 'tag', name: 'test', count: 0},
+                                                    {kind: 'tag', name: 'zed', count: 0}]);
+      console.log(JSON.stringify([
+        orderLibrary(lib, ['tag:test']).map(x => x.name),
+        orderLibrary(lib, []).map(x => x.name),
+        orderLibrary(lib, ['study:test']).map(x => x.name),
+      ]));
+    """)
+    assert got[0] == ["test", "train", "final", "zed"]
+    assert got[1] == ["train", "final", "test", "zed"]
+    assert got[2] == got[1]  # a study pin does not pin the tag of that name
+
+
+def test_pins_are_kind_specific():
+    got = _run_js(_labels_js() + r"""
+      const items = [{kind: 'study', name: 'x', count: 1},
+                     {kind: 'tag', name: 'x', count: 5}];
+      console.log(JSON.stringify([
+        orderLibrary(items, ['study:x']).map(i => i.kind),
+        orderLibrary(items, ['tag:x']).map(i => i.kind),
+      ]));
+    """)
+    assert got == [["study", "tag"], ["tag", "study"]]
+
+
+def test_tri_state():
+    got = _run_js(_labels_js() + r"""
+      const exps = [{studies: ['a']}, {studies: ['a', 'b']}, {studies: []}];
+      console.log(JSON.stringify([
+        labelTriState(exps.slice(0, 2), 'study', 'a'),
+        labelTriState(exps, 'study', 'b'),
+        labelTriState(exps, 'study', 'zzz'),
+      ]));
+    """)
+    assert got == [{"state": "all", "n": 2, "of": 2},
+                   {"state": "some", "n": 1, "of": 3},
+                   {"state": "none", "n": 0, "of": 3}]
+
+
+def test_large_library_caps():
+    got = _run_js(_labels_js() + r"""
+      const exps = [];
+      for (let i = 0; i < 500; i++) exps.push({tags: ['t' + i]});
+      const lib = orderLibrary(labelLibrary('tag', exps), []);
+      console.log(JSON.stringify([lib.length, lib.slice(0, LABEL_PANEL_TAGS).length]));
+    """)
+    assert got == [500, 12]
+
+
+def test_label_tokens_declared_for_both_themes():
+    import re
+    from pathlib import Path
+    css = (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard"
+           / "static" / "css" / "reset.css").read_text(encoding="utf-8")
+    for i in range(8):
+        assert len(re.findall(rf"--label-c{i}:", css)) == 2, i
+
+
+def test_labels_js_pins_are_project_scoped():
+    js = get_all_js()
+    assert "exptrack-pinned-labels:" in js
+    assert "function getPinnedLabels(" in js and "function setPinnedLabels(" in js
+
+
+def _label_filter_js() -> str:
+    """The label-filter predicate and its persistence, with a fake store."""
+    js = get_all_js()
+    fns = ("function labelFilterMatch(", "function _labelFiltersKey(",
+           "function persistLabelFilters(", "function restoreLabelFilters(",
+           "function selectStudy(", "function followLabelRename(",
+           "function renameInOrder(", "function followLabelOrder(", "function getLabelOrder(",
+           "function _labelOrderKey(", "function _readLabelPref(")
+    stubs = r"""
+      const _store = {};
+      let _activeProjectId = 'p1';
+      function _storageGet(k) { return _store[k] || ''; }
+      function _storageSet(k, v) { _store[k] = v; }
+      let tagFilters = new Set(), studyFilters = new Set();
+      let studyPicks = [];
+      let _scState = null;
+      let allExperiments = [];
+      let _labelFiltersRestored = false;
+      let rerenders = 0;
+      function hasLabelFilter() { return tagFilters.size > 0 || studyFilters.size > 0; }
+      function rerender() { rerenders++; persistLabelFilters(); }
+      function getPinnedLabels() { try { return JSON.parse(_store['pins'] || '[]'); } catch (e) { return []; } }
+      function setPinnedLabels(l) { _store['pins'] = JSON.stringify(l); }
+    """
+    return stubs + "\n".join(_js_function_body(js, d) + "\n}" for d in fns)
+
+
+def test_label_filter_tags_are_or_and_study_is_and():
+    got = _run_js(_label_filter_js() + r"""
+      const a = {tags: ['train'], studies: ['s1']}, b = {tags: ['validation'], studies: []},
+            c = {tags: ['other'], studies: ['s1']};
+      const m = (e, t, s) => labelFilterMatch(e, new Set(t), new Set(s));
+      console.log(JSON.stringify([
+        m(a, ['train', 'validation'], []), m(b, ['train', 'validation'], []),
+        m(c, ['train', 'validation'], []),
+        m(a, ['train'], ['s1']), m(a, ['validation'], ['s1']), m(b, ['validation'], ['s1']),
+        m(c, [], ['s1']), m(c, [], []),
+      ]));
+    """)
+    assert got == [True, True, False, True, False, False, True, True]
+
+
+def test_restore_label_filters_drops_unknown_names():
+    got = _run_js(_label_filter_js() + r"""
+      allExperiments = [{tags: ['train'], studies: ['s1']}];
+      _store['exptrack-label-filters:p1'] = JSON.stringify({study: 'gone', tags: ['train', 'zzz']});
+      restoreLabelFilters();
+      const after = [[...tagFilters], [...studyFilters]];
+      selectStudy('s1');
+      console.log(JSON.stringify([after, JSON.parse(_store['exptrack-label-filters:p1']),
+                                  [...studyFilters]]));
+    """)
+    assert got[0] == [["train"], []]
+    assert got[1] == {"study": "s1", "tags": ["train"]}
+    assert got[2] == ["s1"]
+
+
+def test_select_study_replaces_and_empty_clears():
+    got = _run_js(_label_filter_js() + r"""
+      selectStudy('a'); selectStudy('b');
+      const two = [...studyFilters];
+      selectStudy('');
+      console.log(JSON.stringify([two, [...studyFilters]]));
+    """)
+    assert got == [["b"], []]
+
+
+def test_follow_label_rename_rewrites_filters_and_pins():
+    got = _run_js(_label_filter_js() + r"""
+      _labelFiltersRestored = true;
+      tagFilters = new Set(['Final', 'x']);
+      studyFilters = new Set(['s']);
+      setPinnedLabels(['tag:Final', 'tag:x', 'study:s', 'tag:other']);
+      followLabelRename('tag', 'Final', 'final');
+      const r1 = [[...tagFilters].sort(), getPinnedLabels()];
+      followLabelRename('tag', 'x', '');
+      const r2 = [[...tagFilters], getPinnedLabels()];
+      followLabelRename('study', 's', 't');
+      const r3 = [[...studyFilters], getPinnedLabels()];
+      setPinnedLabels(['tag:a', 'tag:b']);
+      _storageSet(_labelOrderKey(), JSON.stringify({tag: ['q', 'a', 'b'], study: []}));
+      followLabelRename('tag', 'a', 'b');
+      console.log(JSON.stringify([r1, r2, r3, getPinnedLabels(), getLabelOrder().tag]));
+    """)
+    assert got[0] == [["final", "x"], ["tag:final", "tag:x", "study:s", "tag:other"]]
+    assert got[1] == [["final"], ["tag:final", "study:s", "tag:other"]]
+    assert got[2] == [["t"], ["tag:final", "study:t", "tag:other"]]
+    assert got[3] == ["tag:b"]
+    assert got[4] == ["q", "b"]     # My order: a merged into b keeps one place
+
+
+# ── Labels: the library panel (replaces the filter box and ⚙ Manage) ─────────
+
+def _labels_source() -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard"
+            / "static" / "js" / "labels.js").read_text(encoding="utf-8")
+
+
+def _label_panel_js() -> str:
+    """The whole of labels.js plus the escapers it builds handlers with."""
+    js = get_all_js()
+    esc = "\n".join(_js_function_body(js, d) + "\n}" for d in (
+        "function esc(", "function escJs(", "function escJsAttr("))
+    return esc + "\n" + _labels_source() + r"""
+      function _panelState(over) {
+        return Object.assign({tags: [], studies: [], allCount: 0, selTags: [], selStudy: '',
+          query: '', expanded: {tag: false, study: false}, pinned: [], shownCount: 0}, over || {});
+      }
+      function _unescAttr(s) {
+        return s.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<')
+                .replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      }
+      // Run every inline handler in *html* that calls *fn*, recording its args.
+      function _fireHandlers(html, fn) {
+        const got = [];
+        const re = /\bon[a-z]+="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(html))) {
+          const code = _unescAttr(m[1]);
+          if (!code.includes(fn + '(')) continue;
+          const stub = (...a) => { got.push(a.filter(x => typeof x === 'string')); };
+          new Function(fn, 'event', 'clearLabelFilters', 'openLabelMenu', 'toggleLabelFilter',
+                       'selectStudy', 'toggleLabelPanelMore', code)(
+            stub, {stopPropagation() {}}, stub, stub, stub, stub, stub);
+        }
+        return got;
+      }
+    """
+
+
+def test_label_panel_replaces_filter_box_and_manage():
+    js = get_all_js()
+    assert "function renderLabelPanel(" in js
+    rerender = _js_function_body(js, "function rerender(")
+    assert "renderFilterBar" not in rerender
+    # Drawn with the table (renderExperiments), which rerender() calls.
+    assert "renderLabelPanel()" in _js_function_body(js, "function renderExperiments(")
+    for gone in ("renderFilterBar", "renderFilterDropdown", "applyFilterFromDropdown",
+                 "renderManagePanel", "toggleManageDrawer", "closeManageDrawer",
+                 "startEditGlobalTag", "startEditGlobalStudy"):
+        assert gone + "(" not in js, gone
+        assert gone not in DASHBOARD_HTML, gone
+    for gone_id in ('id="manage-drawer"', 'id="manage-overlay"', 'id="filter-bar"'):
+        assert gone_id not in DASHBOARD_HTML, gone_id
+    assert "&#x2699; Manage" not in DASHBOARD_HTML
+    assert 'id="label-panel"' in DASHBOARD_HTML
+    # The panel sits left of the table inside the list view.
+    ws = DASHBOARD_HTML.index('id="welcome-state"')
+    assert ws < DASHBOARD_HTML.index('id="label-panel"') < DASHBOARD_HTML.index('id="exp-table"')
+    # Group by: Study, Highlight by study, date range and Hide failed stay.
+    for keep in ('<option value="study">Study</option>', 'id="highlight-toggle"',
+                 "setDateRange('7d')", 'id="show-failed-toggle"'):
+        assert keep in DASHBOARD_HTML, keep
+
+
+def test_labels_js_handlers_escape_every_name():
+    """Any handler in labels.js that splices a value in uses escJsAttr()."""
+    offenders = [v for v in _HANDLER_RE.findall(_labels_source())
+                 if "' +" in v and "escJsAttr(" not in v]
+    assert not offenders, offenders
+
+
+def test_label_panel_escapes_names_and_handlers_get_them_whole():
+    got = _run_js(_label_panel_js() + r"""
+      const names = ["O'Neil<b>", 'a"b', 'back\\slash', 'café'];
+      const html = labelPanelHtml(_panelState({
+        tags: names.map((n, i) => ({kind: 'tag', name: n, count: 4 - i})),
+        studies: [{kind: 'study', name: "O'Neil<b>", count: 2}],
+        allCount: 9, shownCount: 9}));
+      console.log(JSON.stringify({
+        rawB: html.includes('<b>'),
+        toggled: _fireHandlers(html, 'toggleLabelFilter'),
+        menus: _fireHandlers(html, 'openLabelMenu'),
+        studies: _fireHandlers(html, 'selectStudy'),
+      }));
+    """)
+    assert got["rawB"] is False
+    names = ["O'Neil<b>", 'a"b', "back\\slash", "café"]
+    assert got["toggled"] == [["tag", n] for n in names]
+    assert ["tag", "O'Neil<b>"] in got["menus"] and ["study", "O'Neil<b>"] in got["menus"]
+    assert ["O'Neil<b>"] in got["studies"] and [""] in got["studies"]
+
+
+def test_label_panel_caps_and_always_shows_the_selection():
+    got = _run_js(_label_panel_js() + r"""
+      const tags = [], studies = [];
+      for (let i = 0; i < 500; i++) tags.push({kind: 'tag', name: 't' + i, count: 500 - i});
+      for (let i = 0; i < 20; i++) studies.push({kind: 'study', name: 's' + i, count: 20 - i});
+      const rows = h => (h.match(/class="lp-row[ "]/g) || []).length;
+      const base = labelPanelHtml(_panelState({tags, studies, allCount: 500}));
+      const sel = labelPanelHtml(_panelState({tags, studies, selStudy: 's15', selTags: ['t400']}));
+      const open = labelPanelHtml(_panelState({tags, studies, expanded: {tag: true, study: false}}));
+      const q = labelPanelHtml(_panelState({tags, studies, query: '1'}));
+      console.log(JSON.stringify({
+        base: rows(base), more: [base.includes('Show 488 more'), base.includes('Show 12 more')],
+        sel: [sel.includes('>s15<'), sel.includes('>t400<'), sel.includes('Show 487 more')],
+        open: rows(open),
+        q: [q.includes('>s1<'), q.includes('>s19<'), q.includes('>t1<'), q.includes('>t199<'),
+            /Show \d+ more|Show fewer/.test(q)],
+      }));
+    """)
+    assert got["base"] == 1 + 8 + 12  # All runs + 8 studies + 12 tags
+    assert got["more"] == [True, True]
+    assert got["sel"] == [True, True, True]
+    assert got["open"] == 1 + 8 + 500
+    assert got["q"] == [True, True, True, True, False]
+
+
+def test_label_panel_marks_selected_and_dims_zero():
+    got = _run_js(_label_panel_js() + r"""
+      const html = labelPanelHtml(_panelState({
+        tags: [{kind: 'tag', name: 'train', count: 3}, {kind: 'tag', name: 'test', count: 0}],
+        studies: [{kind: 'study', name: 'sweep', count: 3}],
+        selTags: ['train'], selStudy: 'sweep', allCount: 5, shownCount: 3}));
+      const rowOf = n => (html.match(new RegExp('<div class="lp-row[^"]*"[^>]*data-name="' + n + '"')) || [''])[0];
+      console.log(JSON.stringify({
+        train: rowOf('train'), test: rowOf('test'), sweep: rowOf('sweep'),
+        status: html.includes('In sweep · train · 3 runs'),
+        clear: html.includes('clearLabelFilters()'),
+        slot: html.includes('lp-cmp-slot'),
+      }));
+    """)
+    assert "is-sel" in got["train"] and "is-sel" in got["sweep"]
+    assert "is-zero" in got["test"] and "is-sel" not in got["test"]
+    assert got["status"] and got["clear"] and got["slot"]
+
+
+def test_label_panel_empty_project_says_how_to_start():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify(labelPanelHtml(_panelState({allCount: 4, shownCount: 4}))));
+    """)
+    assert "Tick runs and choose" in got and "<strong>+</strong> beside a run" in got
+
+
+def test_label_filter_summary_wording():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        labelFilterSummary('lr sweep', ['train', 'validation'], 12),
+        labelFilterSummary('', ['a', 'b', 'c'], 1),
+        labelFilterSummary('s', [], 0),
+      ]));
+    """)
+    assert got == ["In lr sweep · train or validation · 12 runs",
+                   "a, b or c · 1 run", "In s · 0 runs"]
+
+
+def test_rename_turns_into_merge_on_an_existing_or_near_name():
+    got = _run_js(_label_panel_js() + r"""
+      const ex = ['Final', 'final', 'other'];
+      console.log(JSON.stringify([
+        labelRenamePlan('Final', 'final', ex),
+        labelRenamePlan('Final', 'FINAL ', ex),
+        labelRenamePlan('Final', 'fresh', ex),
+        labelRenamePlan('Final', 'Final', ex),
+        labelRenamePlan('Final', '', ex),
+        labelRenamePlan('x', '#y', []),
+      ]));
+    """)
+    assert got[0] == {"target": "final", "merge": True, "label": "Merge into final"}
+    assert got[1] == {"target": "final", "merge": True, "label": "Merge into final"}
+    assert got[2] == {"target": "fresh", "merge": False, "label": "Rename"}
+    assert got[3]["target"] == "" and got[4]["target"] == ""
+    assert got[5]["target"] == "y"
+
+
+def test_merge_toast_wording():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        labelMergeToast(true, 'Final', 'final', {runs: 3, trashed: 0}),
+        labelMergeToast(false, 'old', 'new', {runs: 1, trashed: 2}),
+      ]));
+    """)
+    assert got == ["Merged Final into final (3 runs)",
+                   "Renamed old to new (1 run and 2 in trash)"]
+
+
+def test_merge_toast_says_the_targets_settings_were_kept():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        labelMergeToast(true, 'a', 'b', {runs: 2, trashed: 0, config_kept_target: ['primary_metric']}),
+        labelMergeToast(true, 'a', 'b', {runs: 2, trashed: 0,
+                                         config_kept_target: ['primary_metric', 'reference_run']}),
+        labelMergeToast(true, 'a', 'b', {runs: 2, trashed: 0, config_kept_target: []}),
+      ]));
+    """)
+    assert got[0] == "Merged a into b (2 runs). Kept b's primary metric; a's was dropped"
+    assert got[1] == ("Merged a into b (2 runs). Kept b's primary metric and reference run;"
+                      " a's were dropped")
+    assert got[2] == "Merged a into b (2 runs)"
+
+
+def test_remove_everywhere_toast_counts_live_runs_and_trash():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        labelRemoveToast('t', {runs: 3, trashed: 0, deleted_from: 3}),
+        labelRemoveToast('t', {runs: 1, trashed: 2, deleted_from: 3}),
+        labelRemoveToast('t', {runs: 0, trashed: 1, deleted_from: 1}),
+      ]));
+    """)
+    assert got == ["Removed t from 3 runs", "Removed t from 1 run and 2 in trash",
+                   "Removed t from 0 runs and 1 in trash"]
+    rm = _js_function_body(get_all_js(), "async function removeLabelEverywhere(", strip_comments=True)
+    assert "labelRemoveToast(name, res)" in rm and "deleted_from" not in rm
+
+
+def test_label_panel_collapse_is_remembered_and_narrow_starts_collapsed():
+    js = get_all_js()
+    assert "function toggleLabelPanel(" in js
+    body = _js_function_body(js, "function _labelPanelCollapsed(")
+    assert "exptrack-label-panel-collapsed" in js and "innerWidth < LABEL_PANEL_MIN_WINDOW" in body
+    assert "const LABEL_PANEL_MIN_WINDOW = 1100;" in js
+
+
+def test_label_actions_post_merge_and_guard_failures():
+    js = get_all_js()
+    body = _js_function_body(js, "async function renameOrMergeLabel(", strip_comments=True)
+    assert "/api/merge-label" in body and "followLabelRename(" in body
+    assert "!res || res.error" in body and "toast(" in body
+    assert "/edit-tag" not in body and "propagate-" not in body
+    rm = _js_function_body(js, "async function removeLabelEverywhere(", strip_comments=True)
+    assert "confirm(" in rm and "/api/delete-tag-global" in rm and "/api/studies/delete" in rm
+    assert "followLabelRename(kind, name, '')" in rm and "!res || res.error" in rm
+    menu = _js_function_body(js, "function openLabelMenu(", strip_comments=True)
+    assert "prompt(" not in menu
+
+
+# ── Task 6: the labelling box ────────────────────────────────────────────────
+
+def _label_box_js(runs, known_tags="[]", known_studies="[]", pins="[]") -> str:
+    """labels.js with the globals the box reads, stubbed for node."""
+    return _label_panel_js() + f"""
+      let _activeProjectId = 'p';
+      const _pins = {pins};
+      function _storageGet() {{ return JSON.stringify(_pins); }}
+      function _storageSet() {{}}
+      let _detailExp = null;
+      let allExperiments = {runs};
+      let allKnownTags = {known_tags}, allKnownStudies = {known_studies};
+    """
+
+
+def test_label_box_empty_query_caps_rows_and_keeps_studies():
+    got = _run_js(_label_box_js(
+        "(() => { const r = []; for (let i = 0; i < 500; i++) "
+        "r.push({id: 'r' + i, tags: ['t' + i], studies: i < 3 ? ['s' + i] : []}); return r; })()")
+        + r"""
+      const rows = labelBoxRows('', ['r0', 'r1']);
+      console.log(JSON.stringify({
+        n: rows.length,
+        studies: rows.filter(r => r.kind === 'study').map(r => r.name).sort(),
+        tri: rows.every(r => r.tri && typeof r.tri.n === 'number' && r.tri.of === 2),
+        r0: rows.find(r => r.name === 't0').tri.state,
+      }));
+    """)
+    assert got["n"] <= 50
+    assert got["studies"] == ["s0", "s1", "s2"]
+    assert got["tri"] is True
+    assert got["r0"] == "some"
+
+
+def test_label_box_near_duplicate_is_first_and_flagged():
+    got = _run_js(_label_box_js(
+        "[{id: 'a', tags: ['final', 'other'], studies: []},"
+        " {id: 'b', tags: ['final'], studies: []},"
+        " {id: 'c', tags: ['final', 'Final', 'final-v2'], studies: []}]")
+        + r"""
+      const up = labelBoxRows('FINAL', ['a', 'b']);
+      const hash = labelBoxRows('#final', ['a']);
+      console.log(JSON.stringify({
+        first: up[0], names: up.map(r => r.name),
+        hashFirst: [hash[0].name, !!hash[0].near],
+      }));
+    """)
+    assert got["first"]["kind"] == "tag" and got["first"]["name"] == "final"
+    assert got["first"]["near"] is True
+    assert got["first"]["tri"] == {"state": "all", "n": 2, "of": 2}
+    assert "other" not in got["names"] and "final-v2" in got["names"]
+    # An exact match is the label itself: first, but not a near-duplicate.
+    assert got["hashFirst"] == ["final", False]
+
+
+def test_label_box_query_matches_both_kinds():
+    got = _run_js(_label_box_js(
+        "[{id: 'a', tags: ['siteA'], studies: ['siteB model comparison']},"
+        " {id: 'b', tags: ['lr'], studies: []}]",
+        known_studies="[{name: 'site survey', count: 0}]")
+        + r"""
+      const rows = labelBoxRows('site', ['b']);
+      console.log(JSON.stringify(rows.map(r => [r.kind, r.name, r.tri.state])));
+    """)
+    assert ["tag", "siteA", "none"] in got
+    assert ["study", "siteB model comparison", "none"] in got
+    assert ["study", "site survey", "none"] in got
+    assert all(r[1] != "lr" for r in got)
+
+
+def test_label_box_new_rows_and_per_kind_near_duplicate():
+    got = _run_js(_label_box_js(
+        "[{id: 'a', tags: ['final'], studies: ['sweep']}]")
+        + r"""
+      console.log(JSON.stringify([
+        labelBoxNewOptions('FINAL'),
+        labelBoxNewOptions('final'),
+        labelBoxNewOptions('#fresh'),
+        labelBoxNewOptions(''),
+      ]));
+    """)
+    near, exact, fresh, empty = got
+    assert near == {"typed": "FINAL", "tag": {"near": "final"}, "study": {"near": None}}
+    assert exact == {"typed": "final", "tag": None, "study": {"near": None}}
+    assert fresh == {"typed": "fresh", "tag": {"near": None}, "study": {"near": None}}
+    assert empty == {"typed": "", "tag": None, "study": None}
+
+
+def test_label_toggle_posts_updates_in_place_and_toasts():
+    got = _run_js(_label_box_js(
+        "[{id: 'a', tags: ['v'], studies: []}, {id: 'b', tags: [], studies: []},"
+        " {id: 'c', tags: ['v'], studies: []}]")
+        + r"""
+      const posts = [], toasts = [];
+      let reply = null, painted = 0, reloaded = 0;
+      async function postApi(url, body) { posts.push([url, body]); return reply; }
+      function toast(m, k) { toasts.push([m, k || '']); }
+      function rerender() { painted++; }
+      function _labelBoxPaint() {}
+      function renderLabelPanel() {}
+      async function loadAllTags() { reloaded++; }
+      async function loadAllStudies() { reloaded++; }
+      function _openRunId() { return ''; }
+      (async () => {
+        reply = {ok: true, added: 1, already: 1};
+        await applyLabelToggle('tag', 'v', ['a', 'b']);
+        const afterAdd = allExperiments.map(e => e.tags.join(','));
+        reply = {ok: true, removed: 3, absent: 0};
+        await applyLabelToggle('tag', 'v', ['a', 'b', 'c']);
+        const afterRemove = allExperiments.map(e => e.tags.join(','));
+        reply = null;
+        const failed = await applyLabelToggle('study', 'S', ['a']);
+        const afterFail = allExperiments.map(e => e.studies.join(','));
+        reply = {ok: true, added: 1, already: 0};
+        await applyLabelToggle('study', 'S', ['b']);
+        console.log(JSON.stringify({posts, toasts, afterAdd, afterRemove, failed, afterFail,
+          afterStudy: allExperiments.map(e => e.studies.join(',')), painted, reloaded}));
+      })();
+    """)
+    assert got["posts"][0] == ["/api/bulk-tag", {"tag": "v", "ids": ["a", "b"]}]
+    assert got["posts"][1] == ["/api/bulk-remove-label", {"kind": "tag", "name": "v", "ids": ["a", "b", "c"]}]
+    assert got["posts"][2] == ["/api/bulk-add-to-study", {"study": "S", "ids": ["a"]}]
+    assert got["afterAdd"] == ["v", "v", "v"]
+    assert got["afterRemove"] == ["", "", ""]
+    assert got["failed"] is False and got["afterFail"] == ["", "", ""]
+    assert got["afterStudy"] == ["", "S", ""]
+    assert got["toasts"][0] == ["Added v to 1 run (1 already had it)", "ok"]
+    assert got["toasts"][1] == ["Removed v from 3 runs", "ok"]
+    assert got["toasts"][2][1] == "error"
+    assert got["toasts"][3] == ["Added S to 1 run", "ok"]
+    assert got["painted"] == 3 and got["reloaded"] == 3
+
+
+def test_label_toast_wording():
+    got = _run_js(_label_box_js("[]") + r"""
+      console.log(JSON.stringify([
+        labelToggleToast(true, 'validation', 7, 0),
+        labelToggleToast(true, 'validation', 7, 2),
+        labelToggleToast(false, 'validation', 7),
+        labelToggleToast(false, 'x', 1),
+      ]));
+    """)
+    assert got == ["Added validation to 7 runs", "Added validation to 7 runs (2 already had it)",
+                   "Removed validation from 7 runs", "Removed x from 1 run"]
+
+
+def test_selection_bars_offer_one_label_button():
+    js = get_all_js()
+    for fn in ("function renderTableActionsBar(", "function renderSidebarActionsBar("):
+        body = _js_function_body(js, fn)
+        assert "openLabelBox([...selectedIds], this)" in body, fn
+        assert "Label…" in body, fn
+        assert "Tag…" not in body and "Add to study…" not in body, fn
+    for gone in ("openBulkLabel", "closeBulkLabel", "_bulkLabelOutside", "_applyBulkLabel",
+                 "promptBulkAddToStudy"):
+        assert gone not in js, gone
+
+
+def test_l_key_opens_the_box_and_is_ignored_while_typing():
+    from pathlib import Path
+    init = (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard"
+            / "static" / "js" / "init.js").read_text(encoding="utf-8")
+    at = init.index("openLabelBoxFromKey(")
+    listener = init[init.rindex("document.addEventListener('keydown'", 0, at):at]
+    for guard in ("'INPUT'", "'TEXTAREA'", "'SELECT'", "isContentEditable",
+                  "e.ctrlKey", "e.metaKey", "e.altKey"):
+        assert guard in listener, guard
+    body = _js_function_body(get_all_js(), "function openLabelBoxFromKey(")
+    assert "selectedIds.size" in body and "_openRunId()" in body
+    assert body.index("selectedIds.size") < body.index("_openRunId()")
+
+
+def test_label_box_enter_on_a_new_name_never_picks_a_prefix_match():
+    """Typing `lr` with `lr-sweep` present: no row is a near-duplicate, and
+    the highlight (what Enter applies) starts on "+ New tag", not lr-sweep."""
+    got = _run_js(_label_box_js(
+        "[{id: 'a', tags: ['lr-sweep', 'final'], studies: []}, {id: 'b', tags: [], studies: []}]")
+        + r"""
+      function start(q) {
+        const rows = labelBoxRows(q, ['a', 'b']);
+        const items = _labelBoxItems(rows, labelBoxNewOptions(q));
+        const i = labelBoxStartHi(q, rows, items);
+        return {near: rows.filter(r => r.near).map(r => r.name), first: rows[0] && rows[0].name,
+                hi: [items[i].type, items[i].kind, items[i].name], nearFirst: !!(rows[0] && rows[0].near)};
+      }
+      console.log(JSON.stringify({lr: start('lr'), sweep: start('sweep'), up: start('FINAL'),
+                                  exact: start('final'), empty: start('')}));
+    """)
+    assert got["lr"]["near"] == [] and got["lr"]["hi"] == ["new", "tag", "lr"]
+    assert got["sweep"]["near"] == [] and got["sweep"]["hi"] == ["new", "tag", "sweep"]
+    assert got["up"]["first"] == "final" and got["up"]["nearFirst"] is True
+    assert got["up"]["hi"] == ["row", "tag", "final"]
+    assert got["exact"]["hi"] == ["row", "tag", "final"] and got["exact"]["near"] == []
+    assert got["empty"]["hi"][0] == "row"
+
+
+# ── Compare studies (js/study_compare.js) ───────────────────────────────────
+
+
+def _study_compare_source() -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard"
+            / "static" / "js" / "study_compare.js").read_text(encoding="utf-8")
+
+
+def _study_compare_js() -> str:
+    """study_compare.js with the real escapers, formatters and swatch, and
+    stubs for the DOM and the network."""
+    js = get_all_js()
+    real = "\n".join(_js_function_body(js, d) + "\n}" for d in (
+        "function esc(", "function escJs(", "function escJsAttr(",
+        "function fmtMetricVal(", "function fmtDeltaNum(", "function metricMoved(",
+        "function labelColorIndex(", "function labelSwatchHtml("))
+    return real + r"""
+      const METRIC_EPS_REL = 1e-12;
+      let allExperiments = [];
+      let _polarity = {};
+      function _metricPolarityOverrides() { return _polarity; }
+      const _hosts = {};
+      const document = {
+        getElementById(id) {
+          if (_hosts[id]) return _hosts[id];
+          const cls = new Set();
+          return (_hosts[id] = {id, innerHTML: '', style: {}, _cls: cls,
+            classList: {add(c) { cls.add(c); }, remove(c) { cls.delete(c); }, contains(c) { return cls.has(c); }},
+            addEventListener() {}, querySelector() { return null; }, querySelectorAll() { return []; }});
+        },
+        body: {classList: {add() {}, remove() {}}},
+      };
+      const window = {location: {hash: ''}};
+      const _calls = [];
+      function releaseCanvas() { _calls.push('release'); }
+      function stopAutoRefresh() {}
+      function _pushViewHash(h, replace) { _calls.push(['push', h, !!replace]); }
+      function owlSay(m) { _calls.push(['owl', m]); }
+      let postApi = async () => null;
+    """ + _study_compare_source()
+
+
+def test_study_compare_hash_round_trips_awkward_names():
+    got = _run_js(_study_compare_js() + r"""
+      const names = ['lr, 0.1', "O'Neil<b>", 'a&b=c', 'café ~ x', 'semi;colon'];
+      const states = [
+        {studies: names.slice(0, 2), baseline: names[0], match: 'auto', pairs: []},
+        {studies: names, baseline: names[3], match: 'tags',
+         pairs: [['train.py|split="a,b"', 'eval.py|x=1'], ['c~d|é', 'e&f']]},
+        {studies: names.slice(1, 4), baseline: names[1],
+         match: {params: ['split', 'a,b&c', 'é']}, pairs: []},
+      ];
+      const out = states.map(s => {
+        const h = studyCompareHash(s);
+        return {hash: h, back: parseStudyCompareHash(h)};
+      });
+      console.log(JSON.stringify({out, states,
+        bad: [parseStudyCompareHash('#studies=only'), parseStudyCompareHash('#compare=multi:a,b'),
+              parseStudyCompareHash('#studies=a,b&base=%E0%A4%A'),
+              parseStudyCompareHash('#studies=a,b&match=' + encodeURIComponent('{"x":1}')),
+              parseStudyCompareHash('#studies=a,b&match=nonsense')]}));
+    """)
+    for o, s in zip(got["out"], got["states"]):
+        assert o["hash"].startswith("#studies=")
+        assert o["back"] == s, o["hash"]
+        # Every separator inside a name is encoded, so it cannot split the hash.
+        assert "'" not in o["hash"] and "<" not in o["hash"] and " " not in o["hash"]
+    assert got["out"][1]["hash"].count("&pair=") == 1
+    assert got["bad"][0] is None and got["bad"][1] is None
+    # A malformed escape, or a match rule with no params list, is a broken
+    # link (said so on restore), never silently "auto".
+    assert got["bad"][2:] == [None, None, None]
+
+
+def test_study_compare_hash_baseline_falls_back_to_the_first_study():
+    got = _run_js(_study_compare_js() + r"""
+      console.log(JSON.stringify([
+        parseStudyCompareHash('#studies=a,b'),
+        parseStudyCompareHash('#studies=a,b&base=zzz&match=tags'),
+      ]));
+    """)
+    assert got[0] == {"studies": ["a", "b"], "baseline": "a", "match": "auto", "pairs": []}
+    assert got[1]["baseline"] == "a" and got[1]["match"] == "tags"
+
+
+def test_study_compare_is_a_canvas_view_with_an_address():
+    js = get_all_js()
+    body = _js_function_body(js, "function openStudyCompare(", strip_comments=True)
+    assert "releaseCanvas()" in body and "_pushViewHash(" in body
+    assert body.index("releaseCanvas()") < body.index("_pushViewHash(")
+    decls = js[js.index("const CANVAS_VIEWS"):js.index("function releaseCanvas(")]
+    assert "'study-compare-view'" in decls
+    assert 'id="study-compare-view"' in DASHBOARD_HTML
+    restore = _js_function_body(js, "async function _restoreViewFromHash(")
+    assert "'#studies='" in restore and "parseStudyCompareHash(" in restore
+    assert "That Compare studies link is broken" in restore
+    assert "'#studies='" in _js_function_body(js, "function _isViewHash(")
+    # Moving inside the view replaces the address; only entering pushes.
+    upd = _js_function_body(js, "function _scUpdate(", strip_comments=True)
+    assert "_pushViewHash(studyCompareHash(_scState), true)" in upd
+
+
+def test_study_compare_js_handlers_escape_every_value():
+    src = _study_compare_source()
+    offenders = [v for v in _HANDLER_RE.findall(src)
+                 if "' +" in v and "escJsAttr(" not in v]
+    assert not offenders, offenders
+
+
+def _sc_result(names):
+    return {
+        "matched_by": ["script", "split"], "candidates": ["split", "epochs"],
+        "baseline": names[0],
+        "studies": [{"name": n, "n_runs": 3, "n_failed": 1 if i else 0} for i, n in enumerate(names)],
+        "excluded": {"running": 2, "arg_error": 0},
+        "shared_runs": [{"id": "r9", "studies": names[:2]}],
+        "pairs_ignored": [],
+        "steps": [
+            {"key": "train.py|split=\"<i>\"", "label": "train.py · split <i>", "merged": [],
+             "pooled": {"epochs": [10, 20]},
+             "runs": {names[0]: ["a1", "a2"], names[1]: ["b1"]},
+             "failed": {names[0]: [], names[1]: []},
+             "metrics": [
+                {"key": "loss", "direction": -1, "logged_setting": False, "more": False,
+                 "values": {names[0]: {"mean": 0.5, "sd": 0.1, "n": 2},
+                            names[1]: {"mean": 0.4, "sd": None, "n": 1}}},
+                {"key": "acc", "direction": 1, "logged_setting": False, "more": False,
+                 "values": {names[0]: {"mean": 0.8, "sd": 0.01, "n": 2},
+                            names[1]: {"mean": 0.7, "sd": None, "n": 1}}},
+                {"key": "lr", "direction": 0, "logged_setting": True, "more": False,
+                 "values": {names[0]: {"mean": 0.1, "sd": None, "n": 2},
+                            names[1]: {"mean": 0.01, "sd": None, "n": 1}}},
+                {"key": "<extra>", "direction": 1, "logged_setting": False, "more": True,
+                 "values": {names[0]: {"mean": 1, "sd": None, "n": 1}, names[1]: None}},
+             ]},
+            {"key": "eval.py", "label": "eval.py", "merged": [], "pooled": {},
+             "runs": {names[0]: [], names[1]: ["b2", "b3"]},
+             "failed": {names[0]: [], names[1]: ["b2", "b3"]},
+             "metrics": [{"key": "acc", "direction": 1, "logged_setting": False, "more": False,
+                          "values": {names[0]: None, names[1]: None}}]},
+        ],
+    }
+
+
+def test_study_delta_is_coloured_by_polarity_not_size():
+    import json
+    names = ["base", "other"]
+    got = _run_js(_study_compare_js() + r"""
+      const res = """ + json.dumps(_sc_result(names)) + r""";
+      const html = studyCompareHtml(res, {studies: ['base', 'other'], baseline: 'base',
+                                           match: 'auto', pairs: []}, {});
+      const row = k => (html.match(new RegExp('<tr[^>]*data-metric="' + k + '"[\\s\\S]*?</tr>')) || [''])[0];
+      _polarity = {acc: 'lower'};
+      const flipped = studyCompareHtml(res, {studies: ['base', 'other'], baseline: 'base',
+                                              match: 'auto', pairs: []}, {});
+      const frow = (flipped.match(/<tr[^>]*data-metric="acc"[\s\S]*?<\/tr>/) || [''])[0];
+      console.log(JSON.stringify({
+        cls: [studyDeltaClass(-1, -0.1), studyDeltaClass(-1, 0.1), studyDeltaClass(1, 0.1),
+              studyDeltaClass(1, -0.1), studyDeltaClass(0, 0.1), studyDeltaClass(1, 0)],
+        loss: row('loss'), acc: row('acc'), lr: row('lr'), accFlipped: frow,
+      }));
+    """)
+    assert got["cls"] == ["is-better", "is-worse", "is-better", "is-worse", "", ""]
+    # loss went down: better. acc went down: worse. lr is a logged setting: no delta.
+    assert "sc-delta is-better" in got["loss"] and "is-worse" not in got["loss"]
+    assert "sc-delta is-worse" in got["acc"]
+    assert "sc-delta" not in got["lr"] and "logged" in got["lr"]
+    # The reader's own polarity override wins, as everywhere else.
+    assert "sc-delta is-better" in got["accFlipped"]
+
+
+def test_study_compare_shows_why_a_value_is_missing_and_hides_more_metrics():
+    import json
+    names = ["base", "other"]
+    got = _run_js(_study_compare_js() + r"""
+      const res = """ + json.dumps(_sc_result(names)) + r""";
+      // The server's `failed` says why, whatever the dashboard has loaded.
+      allExperiments = [];
+      const st = {studies: ['base', 'other'], baseline: 'base', match: 'auto', pairs: []};
+      const shut = studyCompareHtml(res, st, {});
+      const open = studyCompareHtml(res, st, {moreOpen: new Set(['train.py|split="<i>"'])});
+      console.log(JSON.stringify({shut, open}));
+    """)
+    shut = got["shut"]
+    assert "no run" in shut and "all failed" in shut
+    assert "0.5000 ± 0.1000" in shut and "± null" not in shut and "NaN" not in shut
+    assert "1 more metric" in shut and "&lt;extra&gt;" not in shut
+    assert "&lt;extra&gt;" in got["open"]
+    assert "pooled over epochs: 10, 20" in shut
+    assert "Pair with" in shut                       # eval.py has no run in base
+    assert "2 running" in shut                        # excluded counts are stated
+    assert "1 run is in both base and other" in shut  # shared runs
+    assert "1 failed" in shut                         # the column header count
+
+
+def test_study_compare_escapes_every_name():
+    import json
+    names = ["O'Neil<b>", 'x"y']
+    got = _run_js(_study_compare_js() + r"""
+      const res = """ + json.dumps(_sc_result(names)) + r""";
+      const html = studyCompareHtml(res, {studies: res.studies.map(s => s.name),
+        baseline: res.studies[0].name, match: 'auto', pairs: []}, {});
+      const handlers = html.match(/\bon[a-z]+="[^"]*"/g) || [];
+      console.log(JSON.stringify({rawB: html.includes('<b>'), rawI: html.includes('<i>'),
+        escaped: html.includes('O&#39;Neil&lt;b&gt;'), handlers}));
+    """)
+    assert got["rawB"] is False and got["rawI"] is False and got["escaped"] is True
+    # Names never travel through an inline handler: actions carry indexes.
+    assert got["handlers"] == []
+
+
+def test_study_compare_null_answer_is_shown_not_blank():
+    got = _run_js(_study_compare_js() + r"""
+      (async () => {
+        _scState = {studies: ['a', 'b'], baseline: 'a', match: 'auto', pairs: []};
+        const body = document.getElementById('study-compare-body');
+        let busyDuring = null;
+        postApi = async () => { busyDuring = body.classList.contains('sc-busy'); return null; };
+        await _scLoad();
+        const none = body.innerHTML;
+        const busyAfterFail = body.classList.contains('sc-busy');
+        postApi = async () => ({error: 'unknown study: <a>'});
+        await _scLoad();
+        const err = body.innerHTML;
+        console.log(JSON.stringify({none, err, busyDuring, busyAfterFail}));
+      })();
+    """)
+    assert "Couldn" in got["none"] and "the server did not answer" in got["none"]
+    assert "unknown study: &lt;a&gt;" in got["err"]
+    # A re-request dims the table and blocks its actions, and the answer clears it.
+    assert got["busyDuring"] is True and got["busyAfterFail"] is False
+    from pathlib import Path
+    css = (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard" / "static"
+           / "css" / "labels.css").read_text(encoding="utf-8")
+    busy = css[css.index(".sc-busy"):]
+    busy = busy[:busy.index("}")]
+    assert "pointer-events: none" in busy and "opacity" in busy
+
+
+def test_label_panel_ticks_studies_for_comparison():
+    got = _run_js(_label_panel_js() + r"""
+      const studies = [{kind: 'study', name: "O'Neil<b>", count: 2}, {kind: 'study', name: 's2', count: 1}];
+      const one = labelPanelHtml(_panelState({studies, picks: ["O'Neil<b>"], allCount: 3}));
+      const two = labelPanelHtml(_panelState({studies, picks: ["O'Neil<b>", 's2'], allCount: 3}));
+      const many = [];
+      for (let i = 0; i < 9; i++) many.push({kind: 'study', name: 'm' + i, count: 1});
+      const full = labelPanelHtml(_panelState({studies: many, picks: many.slice(0, 8).map(s => s.name),
+                                               expanded: {tag: false, study: true}}));
+      console.log(JSON.stringify({
+        boxes: (one.match(/class="lp-cmp"/g) || []).length,
+        checked: (one.match(/checked/g) || []).length,
+        data: one.includes('data-study="O&#39;Neil&lt;b&gt;"'),
+        btnOne: one.includes('Compare studies'), btnTwo: two.includes('Compare studies'),
+        disabled: (full.match(/class="lp-cmp"[^>]*disabled/g) || []).length,
+      }));
+    """)
+    assert got["boxes"] == 2 and got["checked"] == 1 and got["data"]
+    assert got["btnOne"] is False and got["btnTwo"] is True
+    assert got["disabled"] == 1   # the ninth study, once eight are ticked
+
+
+def test_study_picks_follow_a_rename_and_drop_a_removal():
+    js = get_all_js()
+    got = _run_js(_js_function_body(js, "function followLabelRename(") + "\n}\n" + r"""
+      let tagFilters = new Set(), studyFilters = new Set();
+      let studyPicks = ['a', 'b', 'c'];
+      let _scState = {studies: ['a', 'b', 'c'], baseline: 'a', match: 'auto', pairs: [['k1', 'k2']]};
+      function getPinnedLabels() { return []; }
+      function setPinnedLabels() {}
+      function followLabelOrder() {}
+      function persistLabelFilters() {}
+      followLabelRename('study', 'a', 'z');
+      const renamed = studyPicks.slice();
+      followLabelRename('study', 'b', '');
+      const removed = studyPicks.slice();
+      followLabelRename('study', 'c', 'z');
+      const merged = studyPicks.slice();
+      followLabelRename('tag', 'z', 'q');
+      console.log(JSON.stringify({renamed, removed, merged, tag: studyPicks.slice(), sc: _scState}));
+    """)
+    sc = got.pop("sc")
+    assert got == {"renamed": ["z", "b", "c"], "removed": ["z", "c"], "merged": ["z"], "tag": ["z"]}
+    # The comparison follows too: a→z (baseline included), b removed, c merged into z.
+    assert sc["studies"] == ["z"] and sc["baseline"] == "z" and sc["pairs"] == [["k1", "k2"]]
+
+
+def test_stale_study_picks_are_pruned_once_the_library_has_loaded():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        pruneStudyPicks(['a', 'gone'], ['a', 'b'], true),
+        pruneStudyPicks(['a', 'gone'], [], true),
+        pruneStudyPicks(['a', 'gone'], [], false),
+      ]));
+    """)
+    # Loaded and empty still prunes; not loaded yet keeps the picks.
+    assert got == [["a"], [], ["a", "gone"]]
+    body = _js_function_body(get_all_js(), "function renderLabelPanel(")
+    assert "pruneStudyPicks(" in body and "allKnownStudiesLoaded" in body
+
+
+def test_help_panel_explains_compare_studies():
+    i = DASHBOARD_HTML.index("<strong>Compare studies</strong>", DASHBOARD_HTML.index('id="help-panel"'))
+    item = DASHBOARD_HTML[i:DASHBOARD_HTML.index("</div>", i)]
+    for words in ("side panel", "one row per step", "Copy", "Export"):
+        assert words in item, words
+
+
+def test_dead_studies_stylesheet_is_gone():
+    from exptrack.dashboard.static import _CSS_ORDER
+    assert "studies" not in _CSS_ORDER
+    assert "study-create-form" not in get_all_js() and "study-create-form" not in DASHBOARD_HTML
+
+
+# ── The search box is the filter (docs/superpowers/specs/2026-12-15-search-as-filter-design.md) ──
+
+def _list_filter_source() -> str:
+    from pathlib import Path
+    return (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard"
+            / "static" / "js" / "list_filter.js").read_text(encoding="utf-8")
+
+
+def _list_filter_js() -> str:
+    js = get_all_js()
+    esc = "\n".join(_js_function_body(js, d) + "\n}" for d in (
+        "function esc(", "function escJs(", "function escJsAttr("))
+    return esc + "\n" + "function labelSwatchHtml(k, n) { return '<i></i>'; }\n" + _list_filter_source()
+
+
+def test_list_filter_is_bundled():
+    from exptrack.dashboard.static import _JS_ORDER
+    assert "list_filter" in _JS_ORDER
+    assert _JS_ORDER.index("labels") < _JS_ORDER.index("list_filter")
+
+
+def test_filter_tokens_study_first_then_tags():
+    got = _run_js(_list_filter_js() + r"""
+      console.log(JSON.stringify([
+        filterTokens('base', ['a', 'b']), filterTokens('', []), filterTokens('', ['t']),
+      ]));
+    """)
+    assert got[0] == [{"kind": "study", "name": "base"}, {"kind": "tag", "name": "a"},
+                      {"kind": "tag", "name": "b"}]
+    assert got[1] == [] and got[2] == [{"kind": "tag", "name": "t"}]
+
+
+def test_filter_tokens_html_escapes_and_removes_by_name():
+    got = _run_js(_list_filter_js() + r"""
+      const h = filterTokensHtml([{kind: 'study', name: "O'Neil<b>"}, {kind: 'tag', name: 'a"b'}]);
+      console.log(JSON.stringify({
+        escaped: h.includes('O&#39;Neil&lt;b&gt;') && !h.includes('<b>'),
+        removes: (h.match(/removeFilterToken\(/g) || []).length,
+        labelled: h.includes('aria-label="Stop filtering on'),
+        empty: filterTokensHtml([]),
+      }));
+    """)
+    assert got == {"escaped": True, "removes": 2, "labelled": True, "empty": ""}
+    offenders = [v for v in _HANDLER_RE.findall(_list_filter_source())
+                 if "' +" in v and "escJsAttr(" not in v]
+    assert not offenders, offenders
+
+
+def test_label_word_at_the_caret():
+    got = _run_js(_list_filter_js() + r"""
+      console.log(JSON.stringify([
+        labelWordAt('lr #tr', 6), labelWordAt('study:ba x', 8), labelWordAt('lr0.01', 6),
+        labelWordAt('#', 1), labelWordAt('a #tr b', 7), labelWordAt('STUDY:Ba', 8),
+      ]));
+    """)
+    assert got[0] == {"kind": "tag", "q": "tr", "start": 3, "end": 6}
+    assert got[1] == {"kind": "study", "q": "ba", "start": 0, "end": 8}
+    assert got[2] is None
+    assert got[3] == {"kind": "tag", "q": "", "start": 0, "end": 1}
+    assert got[4] is None          # the caret is on `b`, not on the label word
+    assert got[5] == {"kind": "study", "q": "Ba", "start": 0, "end": 8}
+
+
+def test_filter_suggestions_prefix_first_and_skip_active():
+    got = _run_js(_list_filter_js() + r"""
+      const names = {tag: ['retrain', 'train', 'trial', 'final'], study: ['base', 'rebase']};
+      console.log(JSON.stringify([
+        filterSuggestions({kind: 'tag', q: 'tr'}, names, {tag: ['trial'], study: []}),
+        filterSuggestions({kind: 'study', q: 'BASE'}, names, {tag: [], study: []}),
+        filterSuggestions({kind: 'tag', q: ''}, names, {tag: [], study: []}).length,
+        filterSuggestions(null, names, {tag: [], study: []}),
+      ]));
+    """)
+    assert [s["name"] for s in got[0]] == ["train", "retrain"]
+    assert [s["name"] for s in got[1]] == ["base", "rebase"]
+    assert got[2] == 4 and got[3] == []
+
+
+def test_strip_label_word():
+    got = _run_js(_list_filter_js() + r"""
+      console.log(JSON.stringify([
+        stripLabelWord('lr #tr x', {start: 3, end: 6}), stripLabelWord('#tr', {start: 0, end: 3}),
+      ]));
+    """)
+    assert got == ["lr x", ""]
+
+
+def test_sort_library_modes_keep_pins_first():
+    got = _run_js(_label_panel_js() + r"""
+      const items = [{kind: 'tag', name: 'b', count: 1}, {kind: 'tag', name: 'A', count: 5},
+                     {kind: 'tag', name: 'c', count: 3}, {kind: 'tag', name: 'z', count: 0}];
+      const recent = new Map([['b', '2026-12-10'], ['c', '2026-12-14'], ['A', '2026-01-01']]);
+      const n = xs => xs.map(x => x.name);
+      console.log(JSON.stringify({
+        runs: n(sortLibrary(items, 'runs', [], [], recent)),
+        az: n(sortLibrary(items, 'az', [], [], recent)),
+        recent: n(sortLibrary(items, 'recent', [], [], recent)),
+        pinned: n(sortLibrary(items, 'az', ['tag:z'], [], recent)),
+        order: n(sortLibrary(items, 'order', ['tag:z'], ['c', 'b'], recent)),
+        bad: n(sortLibrary(items, 'nonsense', [], [], recent)),
+      }));
+    """)
+    assert got["runs"] == ["A", "c", "b", "z"]
+    assert got["az"] == ["A", "b", "c", "z"]
+    assert got["recent"] == ["c", "b", "A", "z"]
+    assert got["pinned"] == ["z", "A", "b", "c"]
+    # My order is the reader's own: pins do not jump it; unordered follow by runs.
+    assert got["order"] == ["c", "b", "A", "z"]
+    assert got["bad"] == got["runs"]
+
+
+def test_move_label_in_order():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        moveLabelInOrder(['a', 'b', 'c'], 'b', -1), moveLabelInOrder(['a', 'b', 'c'], 'b', 1),
+        moveLabelInOrder(['a', 'b', 'c'], 'a', -1), moveLabelInOrder(['a', 'b', 'c'], 'q', 1),
+      ]));
+    """)
+    assert got == [["b", "a", "c"], ["a", "c", "b"], ["a", "b", "c"], ["a", "b", "c"]]
+
+
+def test_label_panel_has_a_sort_menu_per_section():
+    got = _run_js(_label_panel_js() + r"""
+      const h = labelPanelHtml(_panelState({tags: [{kind: 'tag', name: 't', count: 1}],
+        studies: [{kind: 'study', name: 's', count: 1}], sort: {tag: 'az', study: 'recent'}}));
+      console.log(JSON.stringify({
+        selects: (h.match(/class="lp-sort"/g) || []).length,
+        tagAz: /setLabelSort\('tag',this.value\)[\s\S]*?value="az" selected/.test(h),
+        studyRecent: /setLabelSort\('study',this.value\)[\s\S]*?value="recent" selected/.test(h),
+        modes: ['runs', 'az', 'recent', 'order'].every(m => h.includes('value="' + m + '"')),
+        editBtn: h.includes('toggleLabelEdit()') && h.includes('>Edit labels<'),
+      }));
+    """)
+    assert got == {"selects": 2, "tagAz": True, "studyRecent": True, "modes": True, "editBtn": True}
+
+
+def test_label_panel_edit_mode_rows():
+    got = _run_js(_label_panel_js() + r"""
+      const tags = [{kind: 'tag', name: "O'Neil", count: 2}, {kind: 'tag', name: 'b', count: 1}];
+      const many = [];
+      for (let i = 0; i < 20; i++) many.push({kind: 'tag', name: 't' + i, count: 1});
+      const h = labelPanelHtml(_panelState({tags, editing: true,
+        studies: [{kind: 'study', name: 's', count: 1}], picks: []}));
+      const big = labelPanelHtml(_panelState({tags: many, editing: true}));
+      console.log(JSON.stringify({
+        inputs: (h.match(/class="lp-edit-name"/g) || []).length,
+        data: h.includes('data-name="O&#39;Neil"') && h.includes('data-kind="tag"'),
+        noFilter: !h.includes('toggleLabelFilter(') && !h.includes('selectStudy('),
+        noTicks: !h.includes('class="lp-cmp"'),
+        firstUpOff: /aria-label="Move O&#39;Neil up"[^>]*disabled/.test(h),
+        lastDownOff: /aria-label="Move b down"[^>]*disabled/.test(h),
+        removes: (h.match(/removeLabelEverywhere\(/g) || []).length,
+        done: h.includes('>Done<'),
+        allShown: (big.match(/class="lp-edit-name"/g) || []).length,
+      }));
+    """)
+    assert got == {"inputs": 3, "data": True, "noFilter": True, "noTicks": True, "firstUpOff": True,
+                   "lastDownOff": True, "removes": 3, "done": True, "allShown": 20}
+
+
+def test_label_edit_commit_renames_merges_and_refuses_a_near_duplicate():
+    got = _run_js(_label_panel_js() + r"""
+      let allKnownTags = [{name: 'train', count: 3}, {name: 'final', count: 2}];
+      let allKnownStudies = [];
+      let allExperiments = [];
+      const calls = [], toasts = [];
+      renameOrMergeLabel = async (k, s, t) => { calls.push([k, s, t]); return true; };
+      function toast(m) { toasts.push(m); }
+      const box = v => ({value: v, dataset: {kind: 'tag', name: 'train'}});
+      (async () => {
+        const a = box('train2'); await labelEditCommit(a);
+        const b = box('final'); await labelEditCommit(b);
+        const c = box('FINAL'); await labelEditCommit(c);
+        const d = box('  '); await labelEditCommit(d);
+        const e = box('train3'); e.dataset.skip = '1'; await labelEditCommit(e);
+        console.log(JSON.stringify({calls, toasts: toasts.length, c: c.value, d: d.value, e: e.value}));
+      })();
+    """)
+    assert got["calls"] == [["tag", "train", "train2"], ["tag", "train", "final"]]
+    assert got["toasts"] == 1 and got["c"] == "train"     # near-duplicate: said, and put back
+    assert got["d"] == "train" and got["e"] == "train"    # empty and Esc put the name back
+
+
+def test_labels_sit_beside_the_name_on_one_line():
+    js = get_all_js()
+    order = re.findall(r"\{id: '([a-z]+)'", _js_function_body(js, "const ALL_COLUMNS = ["))
+    assert order.index("name") + 1 == order.index("labels"), order
+    assert "const LABEL_CELL_LINES = 1;" in _labels_source()
+    got = _run_js(_labels_cell_js() + r"""
+      console.log(JSON.stringify(labelsCellHtml({id: 'r', studies: [], tags: []})));
+    """)
+    assert 'aria-label="Add label"' in got and ">+</button>" in got
+
+
+def test_list_actions_sit_beside_the_filter():
+    html = DASHBOARD_HTML
+    ws = html.index('id="welcome-state"')
+    # The filter field spans the list, above the panel and the table.
+    assert ws < html.index('id="main-search"') < html.index('id="label-panel"')
+    assert 'id="filter-tokens"' in html and 'id="filter-suggest"' in html
+    assert 'id="label-panel-search"' not in html and "onLabelPanelSearch" not in get_all_js()
+    assert "compare-main-btn" not in html and 'class="table-toolbar"' not in html
+    bar = html[html.index('class="filter-row"'):html.index('id="label-panel"')]
+    for want in ('id="compare-btn"', "compareFromList()", "openParamMatrix()",
+                 "toggleListMenu(", "openNewExpModal()", "toggleColumnSettings()",
+                 'id="col-settings-panel"'):
+        assert want in bar, want
+    assert "Add a run by hand" in bar and "Columns" in bar
+    header = _js_function_body(get_all_js(), "function renderStudyHeader(")
+    assert "openParamMatrix" not in header and "compareStudyShown" not in header
+
+
+def test_compare_from_list_compares_the_narrowed_runs_else_picks():
+    got = _run_js(_list_filter_js() + r"""
+      let tagFilters = new Set(), studyFilters = new Set(), searchQuery = '';
+      let shown = [{id: 'a'}, {id: 'b'}, {id: 'c'}];
+      const log = [];
+      function getFilteredExperiments() { return shown; }
+      function compareRuns(ids) { log.push(['runs', ids]); }
+      function showCompareView() { log.push(['pick']); }
+      compareFromList();
+      studyFilters = new Set(['s']); compareFromList();
+      studyFilters = new Set(); searchQuery = ' lr '; compareFromList();
+      shown = [{id: 'a'}]; compareFromList();
+      console.log(JSON.stringify(log));
+    """)
+    assert got == [["pick"], ["runs", ["a", "b", "c"]], ["runs", ["a", "b", "c"]], ["pick"]]
+
+
+def test_my_order_follows_a_rename_and_drops_a_removal():
+    got = _run_js(_label_panel_js() + r"""
+      console.log(JSON.stringify([
+        renameInOrder(['a', 'b', 'c'], 'b', 'z'), renameInOrder(['a', 'b', 'c'], 'b', ''),
+        renameInOrder(['a', 'b', 'c'], 'b', 'c'), renameInOrder(['a'], 'q', 'z'),
+      ]));
+    """)
+    assert got == [["a", "z", "c"], ["a", "c"], ["a", "c"], ["a"]]
+    body = _js_function_body(get_all_js(), "function followLabelRename(")
+    assert "followLabelOrder(" in body
+
+
+def test_columns_shrink_to_fit_the_list_without_a_sideways_scroll():
+    js = get_all_js()
+    got = _run_js(_js_function_body(js, "function fitColWidths(") + "\n}\n" + r"""
+      const cols = [
+        {id: 'cb', width: 32, min: 32}, {id: 'name', width: 250, min: 150},
+        {id: 'labels', width: 180, min: 110}, {id: 'metrics', width: 190, min: 120},
+        {id: 'dragged', width: 200, min: 200}];
+      const total = ws => Object.values(ws).reduce((a, b) => a + b, 0);
+      const fits = fitColWidths(cols, 700);
+      const roomy = fitColWidths(cols, 2000);
+      const tight = fitColWidths(cols, 300);
+      console.log(JSON.stringify({fits, sum: total(fits), roomy, tight, none: fitColWidths(cols, 0)}));
+    """)
+    assert got["sum"] <= 700 and got["fits"]["cb"] == 32 and got["fits"]["dragged"] == 200
+    # Shrunk in proportion to the room each has above its minimum.
+    assert got["fits"]["name"] >= 150 and got["fits"]["labels"] >= 110 and got["fits"]["metrics"] >= 120
+    assert got["roomy"] == {"cb": 32, "name": 250, "labels": 180, "metrics": 190, "dragged": 200}
+    # Never below a minimum: past that the table scrolls rather than crush a column.
+    assert got["tight"] == {"cb": 32, "name": 150, "labels": 110, "metrics": 120, "dragged": 200}
+    assert got["none"] == got["roomy"]          # hidden (0 wide): leave the widths alone
+    header = _js_function_body(js, "function renderTableHeader(")
+    assert "_fitTableWidths(" in header and "renderedColWidth(" in header
+    assert "fitColWidths(" in _js_function_body(js, "function _fitTableWidths(")
+    assert "renderedColWidth('labels')" in _labels_source()
+
+
+def test_a_resize_that_keeps_the_width_does_not_refit():
+    """Re-rendering on every resize looped in VS Code's browser: a redraw that
+    toggled a scrollbar fired another resize, and the scrollbar flickered."""
+    js = get_all_js()
+    i = js.index("const _refitTable = debounce(")
+    refit = js[i:js.index("}, 150);", i)]
+    assert "_tableAvailableWidth() === _fitAvailable" in refit
+    assert "_fitAvailable = available" in _js_function_body(js, "function _fitTableWidths(")
+    from pathlib import Path
+    css = (Path(__file__).resolve().parent.parent / "exptrack" / "dashboard" / "static" / "css"
+           / "layout.css").read_text(encoding="utf-8")
+    assert "scrollbar-gutter: stable" in css
+
+
+def test_a_narrow_list_leaves_out_automatic_setting_columns_first():
+    js = get_all_js()
+    got = _run_js(_js_function_body(js, "function narrowDroppedCols(") + "\n}\n" + r"""
+      const cols = [{id: 'name', min: 170}, {id: 'param:a', min: 56}, {id: 'param:b', min: 56},
+                    {id: 'metrics', min: 116}, {id: 'started', min: 92}];
+      const p = id => id.startsWith('param:');
+      console.log(JSON.stringify([
+        [...narrowDroppedCols(cols, 1000, p)], [...narrowDroppedCols(cols, 440, p)],
+        [...narrowDroppedCols(cols, 400, p)], [...narrowDroppedCols(cols, 100, p)],
+        [...narrowDroppedCols(cols, 0, p)],
+      ]));
+    """)
+    assert got == [[], ["param:b"], ["param:b", "param:a"], ["param:b", "param:a"], []]
+    assert "_hiddenNarrowCols" in _js_function_body(js, "function renderedCols(")
+    fit = _js_function_body(js, "function _fitTableWidths(")
+    assert "_autoParamColsOn()" in fit and "narrowDroppedCols(" in fit

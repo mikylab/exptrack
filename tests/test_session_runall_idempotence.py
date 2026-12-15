@@ -53,7 +53,7 @@ def test_deleting_a_node_does_not_leak_its_cells_onto_the_fallback(sm):
     so the next recorded cell wrote the trashed branch's cells onto the
     checkpoint the deletion fell back to."""
     from exptrack.core.db import get_db
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm.start("s", "nb.ipynb")
     cp = sm.checkpoint("base")
@@ -303,7 +303,7 @@ def test_a_renamed_fork_is_not_re_forked(sm):
     being findable and the next Run-All forked again beside it. Identity is the
     first recorded cell instead."""
     from exptrack.core.db import get_db
-    from exptrack.sessions.manager import rename_node
+    from exptrack.sessions.lifecycle import rename_node
 
     sid = sm.start("s", "nb.ipynb")
     sm.checkpoint("base")
@@ -333,7 +333,7 @@ def test_a_renamed_fork_is_not_re_forked(sm):
 def test_a_fork_promoted_to_checkpoint_is_not_re_forked(sm):
     """Same identity question for a fork the user promoted — the old node_type
     filter made a promoted fork invisible to the guard."""
-    from exptrack.sessions.manager import promote_to_checkpoint
+    from exptrack.sessions.lifecycle import promote_to_checkpoint
 
     sm.start("s", "nb.ipynb")
     sm.checkpoint("base")
@@ -422,7 +422,7 @@ def test_dashboard_end_session_ignores_trashed_nodes(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.dashboard.routes.write_routes.sessions import api_session_end
     from exptrack.sessions import SessionManager, set_current_session
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm = SessionManager()
     set_current_session(sm)

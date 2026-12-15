@@ -93,11 +93,10 @@ def api_backup_db(conn) -> dict:
 
 def api_vacuum_db(conn) -> dict:
     """Checkpoint WAL and VACUUM the database to reclaim space."""
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    from exptrack.core.storage import vacuum_database
+    err = vacuum_database(conn)
+    if err:
+        return {"ok": False, "error": err}
     return {"ok": True}
 
 
@@ -132,12 +131,11 @@ def api_reset_db(conn) -> dict:
     except Exception as e:
         print(f"[exptrack] warning: api_reset_db outputs cleanup failed: {e}",
               file=sys.stderr)
-    try:
-        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-        conn.execute("VACUUM")
-    except Exception as e:
+    from exptrack.core.storage import vacuum_database
+    err = vacuum_database(conn)
+    if err:
         print(f"[exptrack] warning: api_reset_db VACUUM failed "
-              f"(another connection may be open): {e}", file=sys.stderr)
+              f"(another connection may be open): {err}", file=sys.stderr)
     return {"ok": True, "deleted_experiments": n_exp, "cleared": cleared}
 
 
@@ -336,3 +334,62 @@ def api_prune_metrics(conn, body: dict) -> dict:
     checkpoint_truncate(conn)
     res["ok"] = True
     return res
+
+
+def api_tidy(conn, body: dict | None = None) -> dict:
+    """The `exptrack tidy` report: what looks safe to clean up, grouped, with a
+    reason each. Changes nothing. A POST because it walks run folders on disk,
+    like the storage report."""
+    from exptrack.core.tidy import tidy_report, where_files_go
+    rep = tidy_report(conn)
+    return {"ok": True, **rep,
+            "files_go_to": where_files_go(rep["settings"]["trash_days"])}
+
+
+def _str_set(value) -> set | None:
+    if value is None:
+        return None
+    if not isinstance(value, list):
+        raise ValueError("expected a list")
+    return {str(v) for v in value if isinstance(v, str) and v}
+
+
+def api_tidy_apply(conn, body: dict | None = None) -> dict:
+    """Do one tidy group: runs to the Trash, files to the OS Trash.
+
+    ``{"group": "...", "items": [...]}`` — *items* are the run ids / paths the
+    page showed. The report is recomputed here and only the intersection is
+    acted on, so nothing that became protected (tagged, noted) or appeared
+    since the page loaded is touched unseen. Never the Trash group: emptying
+    it is `api_tidy_empty_trash`, a separate act."""
+    from exptrack.core.tidy import GROUP_ORDER, apply_group, tidy_report
+    body = body or {}
+    group = body.get("group")
+    if not isinstance(group, str) or group not in GROUP_ORDER or group == "trash":
+        return {"error": "unknown group"}
+    try:
+        only = _str_set(body.get("items"))
+    except ValueError:
+        return {"error": "items must be a list of run ids or paths"}
+    if only is None:
+        return {"error": "items is required: the run ids or paths you were shown"}
+    res = apply_group(conn, tidy_report(conn), group, only=only)
+    return {"ok": True, **res}
+
+
+def api_tidy_empty_trash(conn, body: dict | None = None) -> dict:
+    """Permanently delete what has been in the Trash past the grace period,
+    and `.exptrack/trash/` items older than it. Nothing younger.
+
+    ``{"items": [...]}`` — the run ids and paths the page showed. Only those
+    go: a run that crossed the grace period after the page loaded was never
+    in the confirmation, and this cannot be undone."""
+    from exptrack.core.tidy import empty_trash, tidy_report
+    try:
+        only = _str_set((body or {}).get("items"))
+    except ValueError:
+        return {"error": "items must be a list of run ids or paths"}
+    if only is None:
+        return {"error": "items is required: the run ids or paths you were shown"}
+    return {"ok": True, **empty_trash(conn, tidy_report(conn), only=only)}
+

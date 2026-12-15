@@ -180,6 +180,30 @@ def set_reference(conn, exp_id: str, study: str = "") -> dict:
             "level": SOURCE_STUDY if study else SOURCE_PROJECT, "study": study}
 
 
+def move_study_reference(source: str, target: str) -> str:
+    """Carry *source*'s reference to *target* when the study is renamed or merged.
+
+    Returns ``"moved"``, ``"kept_target"`` (both had one: the target's stays,
+    the source's goes) or ``""``. Not through ``set_reference``: that refuses a
+    trashed or missing run, and a stale reference is still the user's setting
+    (the run page says it is stale), so it moves as stored.
+    """
+    if not source or not target or source == target:
+        return ""
+    conf = config.load()
+    by_study = _study_map(conf)
+    ref = by_study.pop(source, "")
+    if not ref:
+        return ""
+    kept = bool(by_study.get(target))
+    if not kept:
+        by_study[target] = ref
+    conf[STUDY_KEY] = by_study
+    config.save(conf)
+    config.reload()
+    return "kept_target" if kept else "moved"
+
+
 def configured_ids(conf: dict | None = None) -> dict[str, list[str]]:
     """``{exp_id: [level_label, ...]}`` for every reference set, without a query.
 

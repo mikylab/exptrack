@@ -373,78 +373,7 @@ function startEditCmd(id) {
   if (!c) return;
   const container = document.getElementById('cmd-edit-meta-row');
   if (!container) return;
-  _setupEditMeta(container, c.tags || [], c.study || '');
-}
-
-function _setupEditMeta(container, initTags, initStudy) {
-  let tags = [...initTags];
-  let study = initStudy;
-
-  const tagArea = document.createElement('div');
-  tagArea.className = 'toolbox-chip-area';
-  container.appendChild(tagArea);
-
-  function renderChips() {
-    tagArea.innerHTML = tags.map(t =>
-      '<span class="toolbox-tag toolbox-chip">#' + esc(t) +
-      '<span class="toolbox-chip-x" data-tag="' + esc(t) + '">&times;</span></span>'
-    ).join('');
-    tagArea.querySelectorAll('.toolbox-chip-x').forEach(el => {
-      el.onmousedown = (ev) => {
-        ev.preventDefault();
-        tags = tags.filter(t => t !== el.dataset.tag);
-        renderChips();
-      };
-    });
-  }
-  renderChips();
-
-  function getTagKnown() {
-    const local = _todos.flatMap(t => t.tags || []).concat(_commands.flatMap(c => c.tags || []));
-    return _mergeKnown(allKnownTags, local);
-  }
-  const tagAc = _createAutocomplete(getTagKnown, {
-    prefix: '#', placeholder: '+ tag',
-    style: 'width:80px;font-size:12px;padding:4px 6px',
-    getExcluded: () => tags,
-    onSelect: (val) => { if (!tags.includes(val)) tags.push(val); renderChips(); }
-  });
-  container.appendChild(tagAc.wrapper);
-
-  // Study
-  const studyLabel = document.createElement('span');
-  studyLabel.className = 'toolbox-study-display';
-  container.appendChild(studyLabel);
-
-  function renderStudy() {
-    if (study) {
-      studyLabel.innerHTML = '<span class="toolbox-study toolbox-chip">' + esc(study) +
-        '<span class="toolbox-chip-x">&times;</span></span>';
-      studyLabel.querySelector('.toolbox-chip-x').onmousedown = (ev) => {
-        ev.preventDefault(); study = ''; renderStudy();
-      };
-    } else { studyLabel.innerHTML = ''; }
-  }
-  renderStudy();
-
-  function getStudyKnown() {
-    const local = _todos.map(t => t.study).concat(_commands.map(c => c.study)).filter(Boolean);
-    return _mergeKnown(allKnownStudies, local);
-  }
-  const studyAc = _createAutocomplete(getStudyKnown, {
-    prefix: '', placeholder: '+ study',
-    style: 'width:80px;font-size:12px;padding:4px 6px',
-    getExcluded: () => study ? [study] : [],
-    onSelect: (val) => { study = val; renderStudy(); }
-  });
-  container.appendChild(studyAc.wrapper);
-
-  // Expose getters for saveEditCmd
-  _toolboxMeta['cmd-edit'] = {
-    getTags: () => [...tags],
-    getStudy: () => study,
-    clear: () => { tags = []; study = ''; renderChips(); renderStudy(); }
-  };
+  _buildToolboxMeta(container, 'cmd-edit', c.tags || [], c.study || '');
 }
 
 function cancelEditCmd() { _editingCmdId = null; renderCommands(); }

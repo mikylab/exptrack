@@ -423,7 +423,8 @@ def test_full_pipeline_compare_images_to_serving(tmp_project):
 
 def test_detail_js_generates_img_tags_for_artifacts():
     """The detail overview does NOT render image thumbnails (images only in Images tab)."""
-    from exptrack.dashboard.static_parts.js.detail import JS_DETAIL
+    from exptrack.dashboard.static import read_asset
+    JS_DETAIL = read_asset("js", "detail")
 
     assert "isImage" not in JS_DETAIL, "Detail overview should not detect image artifacts (moved to Images tab)"
     assert "artifact-thumb" not in JS_DETAIL, "Detail overview should not render artifact thumbnails"
@@ -432,7 +433,8 @@ def test_detail_js_generates_img_tags_for_artifacts():
 
 def test_images_tab_js_generates_img_tags():
     """The images tab JS produces <img> tags with correct src attributes."""
-    from exptrack.dashboard.static_parts.js.timeline import JS_TIMELINE
+    from exptrack.dashboard.static import read_asset
+    JS_TIMELINE = read_asset("js", "timeline")
 
     assert "img-gallery" in JS_TIMELINE, "Images tab should render gallery"
     assert "img-thumb" in JS_TIMELINE, "Images tab should render thumbnails"
@@ -441,7 +443,8 @@ def test_images_tab_js_generates_img_tags():
 
 def test_compare_js_generates_img_tags():
     """The compare view JS produces <img> tags for cross-experiment comparison."""
-    from exptrack.dashboard.static_parts.js.compare import JS_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_COMPARE = read_asset("js", "compare")
 
     assert "cmp-img-grid" in JS_COMPARE, "Compare should render image grid"
     assert "cmp-img-thumb" in JS_COMPARE, "Compare should render thumbnails"
@@ -462,7 +465,8 @@ def test_fileurl_helper_exists():
     signature; pinning the old `fileUrl(path)` spelling made the test fail on
     a change that was correct.
     """
-    from exptrack.dashboard.static_parts.js.core import JS_CORE
+    from exptrack.dashboard.static import read_asset
+    JS_CORE = read_asset("js", "core")
 
     assert "function fileUrl(path, projectId)" in JS_CORE, (
         "Core JS should define fileUrl(path, projectId)"
@@ -482,14 +486,15 @@ def test_fileurl_helper_exists():
 
 def test_merge_artifact_images_helper_exists():
     """mergeArtifactImages() helper is defined in core JS."""
-    from exptrack.dashboard.static_parts.js.core import JS_CORE
+    from exptrack.dashboard.static import read_asset
+    JS_CORE = read_asset("js", "core")
 
     assert "function mergeArtifactImages(" in JS_CORE
 
 
 def test_all_file_urls_use_helper():
     """All /api/file/ references should go through fileUrl() or its definition."""
-    from exptrack.dashboard.static_parts.scripts import get_all_js
+    from exptrack.dashboard.static import get_all_js
 
     all_js = get_all_js()
     lines = all_js.split('\n')
@@ -511,7 +516,8 @@ def test_all_file_urls_use_helper():
 
 def test_compare_js_merges_artifact_images():
     """The compare view JS uses mergeArtifactImages helper."""
-    from exptrack.dashboard.static_parts.js.compare import JS_COMPARE
+    from exptrack.dashboard.static import read_asset
+    JS_COMPARE = read_asset("js", "compare")
 
     assert "mergeArtifactImages(" in JS_COMPARE, (
         "Compare should use mergeArtifactImages() helper"
@@ -520,7 +526,8 @@ def test_compare_js_merges_artifact_images():
 
 def test_images_tab_js_merges_artifact_images():
     """The images tab JS uses mergeArtifactImages helper."""
-    from exptrack.dashboard.static_parts.js.timeline import JS_TIMELINE
+    from exptrack.dashboard.static import read_asset
+    JS_TIMELINE = read_asset("js", "timeline")
 
     assert "mergeArtifactImages(" in JS_TIMELINE, (
         "Images tab should use mergeArtifactImages() helper"

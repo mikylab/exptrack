@@ -35,13 +35,48 @@ function chartMetricKeys(metricsData) {
 // can't be spelled at two different alphas in two files.
 const CHART_MUTED = 'rgba(130,130,130,0.55)';
 
+// Series colours, assigned in this fixed order. A validated categorical
+// palette (lightness band, chroma floor, adjacent-pair separation under
+// protan/deutan/tritan simulation): the old ten hues put red beside green and
+// had pairs a colour-blind reader could not tell apart. Dark mode has its own
+// steps of the same hues, checked against the dark surface. Eight slots: a
+// ninth series wraps, so a ninth is told apart by its legend label.
 const CHART_COLORS = [
-  '#2c5aa0', '#e07b39', '#2d8659', '#c0392b', '#8e44ad',
-  '#16a085', '#d4ac0d', '#7f8c8d', '#e84393', '#00b894',
+  '#257de0', '#f47230', '#00b894', '#f2a600', '#ee7fac', '#008a17', '#6a4ce2', '#ec4647',
 ];
+const CHART_COLORS_DARK = [
+  '#338ced', '#e76624', '#00a888', '#d28e05', '#e24d8b', '#0aac23', '#9887ef', '#eb6263',
+];
+function chartColor(i) {
+  const pal = document.body && document.body.classList.contains('dark') ? CHART_COLORS_DARK : CHART_COLORS;
+  return pal[((i % pal.length) + pal.length) % pal.length];
+}
+
+// The UI's own font for chart text. Charts asked for 'IBM Plex Mono' by name,
+// which no page loads (no webfont, by rule), so a canvas — which has no CSS
+// fallback chain — drew legends and axis titles in the browser's default
+// serif, unlike every other word on the page. Read from the `--font-ui`
+// token so the two can't drift; Chart.js's own default is set from it once.
+let _chartFontSet = false;
+function chartFontFamily() {
+  let v = '';
+  try { v = getComputedStyle(document.documentElement).getPropertyValue('--font-ui').trim(); } catch (e) { v = ''; }
+  v = v || 'system-ui, sans-serif';
+  if (!_chartFontSet && typeof Chart !== 'undefined') {
+    Chart.defaults.font.family = v;
+    _chartFontSet = true;
+  }
+  return v;
+}
+
+// Width over height for a chart's canvas: a chart alone in the tab is wide, so
+// Chart.js's default 2:1 made it taller than the window; small multiples keep 2.
+function chartAspect(canvas) {
+  return canvas && canvas.closest && canvas.closest('.charts-all-grid, .cmp-chart-grid') ? 2 : 3;
+}
 
 function buildChartScaleConfig(axisLabel, scaleOpts, axis) {
-  const cfg = { title: { display: true, text: axisLabel, font: { family: "'IBM Plex Mono'" } } };
+  const cfg = { title: { display: true, text: axisLabel, font: { family: chartFontFamily() } } };
   if (scaleOpts) {
     const minVal = axis === 'x' ? scaleOpts.xMin : scaleOpts.yMin;
     const maxVal = axis === 'x' ? scaleOpts.xMax : scaleOpts.yMax;
@@ -128,7 +163,7 @@ function setChartSmoothing(value) {
 // list every view colours from, so a metric keeps its colour across Single,
 // Show All, Overlay and the overlay's own chips.
 function _metricColor(metricKeys, key) {
-  return CHART_COLORS[Math.max(0, metricKeys.indexOf(key)) % CHART_COLORS.length];
+  return chartColor(Math.max(0, metricKeys.indexOf(key)));
 }
 
 // The line and its raw ghost — the two datasets every chart draws per metric.
@@ -174,7 +209,7 @@ function _confirmDeletePoint(key, pt) {
 }
 
 function createChart(canvas, key, points, colorIdx, scaleOpts) {
-  const color = CHART_COLORS[colorIdx % CHART_COLORS.length];
+  const color = chartColor(colorIdx);
   const raw = points.map(p => p.value);
   const chart = new Chart(canvas, {
     type: 'line',
@@ -184,8 +219,11 @@ function createChart(canvas, key, points, colorIdx, scaleOpts) {
     },
     options: {
       responsive: true,
+      aspectRatio: chartAspect(canvas),
       plugins: {
-        legend: { display: true, labels: { font: { family: "'IBM Plex Mono'" } } },
+        // One series: the y-axis title already names it, and the legend only
+        // repeated it over every small chart.
+        legend: { display: false },
         tooltip: { callbacks: { afterLabel: (ctx) => _pointTooltip((ctx.chart.$points || [])[ctx.dataIndex]) } }
       },
       scales: {
@@ -413,16 +451,17 @@ function _createOverlayChart(canvas, picks, metricsData, scaleOpts) {
   if (groups.right.length) {
     scales.y1 = {position: 'right', grid: {drawOnChartArea: false},
       title: {display: true, text: groups.right.join(', '),
-              font: {family: "'IBM Plex Mono'"}}};
+              font: {family: chartFontFamily()}}};
   }
   const chart = new Chart(canvas, {
     type: 'line',
     data: {datasets: _overlayDatasets(picks, metricsData, groups)},
     options: {
       responsive: true,
+      aspectRatio: chartAspect(canvas),
       interaction: {mode: 'nearest', intersect: true},
       plugins: {
-        legend: {display: true, labels: {font: {family: "'IBM Plex Mono'"},
+        legend: {display: true, labels: {font: {family: chartFontFamily()},
           filter: (item, data) => !data.datasets[item.datasetIndex].$ghost}},
         tooltip: {callbacks: {afterLabel: (ctx) => _pointTooltip((ctx.dataset.$points || [])[ctx.dataIndex])}},
       },
@@ -564,7 +603,20 @@ function buildChartsTabContent(metricsData, viewMode) {
     html += '<label for="chart-metric-select">Metric</label>'
       + '<select id="chart-metric-select">' + options + '</select>';
   }
-  html += '<button class="action-btn" id="chart-download-png" style="margin-left:auto" '
+  // Smoothing is the one display control people reach for on every chart, so
+  // it stays on the row; the axis range and Prune open below it on demand.
+  // Four rows of controls used to come first and push the chart below the
+  // fold, with Prune — rare, and the one that deletes — always on show.
+  html += '<span class="chart-smooth-inline" title="Exponential moving average over the plotted points. '
+    +   'Display only — the stored data is unchanged.">'
+    + '<label for="chart-smoothing">Smooth</label>'
+    + '<input type="range" id="chart-smoothing" min="0" max="0.95" step="0.05" '
+    +   'value="' + _chartSmoothing + '">'
+    + '<span class="chart-smooth-val" id="chart-smoothing-val">'
+    +   (_chartSmoothing ? _chartSmoothing.toFixed(2) : 'off') + '</span></span>';
+  html += '<button class="action-btn" id="chart-axis-toggle" style="margin-left:auto" '
+    + 'aria-expanded="false" aria-controls="chart-scale-bar" title="Set the axis range">Axes…</button>';
+  html += '<button class="action-btn" id="chart-download-png" '
     + 'title="Download the visible chart(s) as PNG'
     + (viewMode === 'all' ? ' — one file per metric' : '')
     + '">⬇ PNG</button>';
@@ -578,10 +630,13 @@ function buildChartsTabContent(metricsData, viewMode) {
   html += '<button class="action-btn" id="chart-copy-png" '
     + 'title="Copy ' + (viewMode === 'all' ? 'the charts as one image' : 'this chart')
     + ' to the clipboard">⧉ Copy</button>';
+  html += '<details class="chart-more"><summary class="action-btn" title="More actions">⋯</summary>'
+    + '<div class="chart-more-menu"><button class="chart-more-item" id="chart-prune-toggle" '
+    +   'title="Thin the stored points of a metric — previewed before anything is deleted">'
+    +   'Thin stored points…</button></div></details>';
   html += '</div>';
 
-  // Scale controls bar (both modes)
-  html += '<div class="chart-scale-bar">'
+  html += '<div class="chart-scale-bar" id="chart-scale-bar" hidden>'
     + '<span class="scale-label">Axis range</span>'
     + '<div class="chart-scale-pair"><label>Y min</label><input type="number" id="chart-y-min" placeholder="auto"></div>'
     + '<div class="chart-scale-pair"><label>Y max</label><input type="number" id="chart-y-max" placeholder="auto"></div>'
@@ -591,20 +646,6 @@ function buildChartsTabContent(metricsData, viewMode) {
     +   '<button class="action-btn" id="chart-scale-apply">Apply</button>'
     +   '<button class="action-btn" id="chart-scale-reset">Reset</button>'
     + '</div>'
-    + '</div>';
-
-  // Smoothing is display-only and applies to every chart at once, so it sits
-  // on its own row rather than among the per-axis range inputs.
-  html += '<div class="chart-smooth-bar">'
-    + '<span class="scale-label">Smoothing</span>'
-    + '<input type="range" id="chart-smoothing" min="0" max="0.95" step="0.05" '
-    +   'value="' + _chartSmoothing + '" '
-    +   'title="Exponential moving average over the plotted points. '
-    +         'Display only — the stored data is unchanged.">'
-    + '<span class="chart-smooth-val" id="chart-smoothing-val">'
-    +   (_chartSmoothing ? _chartSmoothing.toFixed(2) : 'off') + '</span>'
-    + '<span class="chart-smooth-note">display only — the stored points are '
-    +   'unchanged; Prune below thins them</span>'
     + '</div>';
 
   html += _pruneBarHtml(metricKeys, viewMode);
@@ -620,6 +661,33 @@ function buildChartsTabContent(metricsData, viewMode) {
 
   html += '</div>';
   return html;
+}
+
+// The axis-range and Prune panels open under the toolbar on demand. The axis
+// panel opens by itself when a range is already set, so a bound in force is
+// never hidden.
+function _initChartPanels(container, initScale) {
+  const axisBar = container.querySelector('#chart-scale-bar');
+  const axisBtn = container.querySelector('#chart-axis-toggle');
+  const setAxis = open => {
+    if (!axisBar || !axisBtn) return;
+    axisBar.hidden = !open;
+    axisBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    axisBtn.classList.toggle('active', open);
+  };
+  if (axisBtn) axisBtn.addEventListener('click', () => setAxis(axisBar.hidden));
+  setAxis(Object.values(initScale || {}).some(v => v !== '' && v != null));
+  const pruneBar = container.querySelector('#chart-prune-bar');
+  const pruneBtn = container.querySelector('#chart-prune-toggle');
+  if (pruneBar && _prunePreview && _prunePreview.expId === currentDetailId) pruneBar.hidden = false;
+  if (pruneBtn && pruneBar) {
+    pruneBtn.addEventListener('click', () => {
+      pruneBar.hidden = !pruneBar.hidden;
+      const more = pruneBtn.closest('details');
+      if (more) more.open = false;
+      if (!pruneBar.hidden) pruneBar.scrollIntoView({block: 'nearest'});
+    });
+  }
 }
 
 // initScale: the axis range to render with, carried over by loadChartsTab from
@@ -673,6 +741,7 @@ function initChartsTab(container, metricsData, viewMode, initScale) {
   const smooth = container.querySelector('#chart-smoothing');
   if (smooth) smooth.addEventListener('input', () => setChartSmoothing(smooth.value));
   _initPruneBar(container, viewMode);
+  _initChartPanels(container, initScale);
 
   if (viewMode === 'all') {
     renderAllCharts(container, metricsData, initScale);
@@ -879,7 +948,7 @@ function _pruneBarHtml(metricKeys, viewMode) {
         + '<option value="' + PRUNE_ALL + '">all metrics</option>'
       : '<option value="' + PRUNE_ALL + '" selected>all metrics</option>')
     + metricKeys.map(k => '<option value="' + esc(k) + '">' + esc(k) + '</option>').join('');
-  return '<div class="chart-scale-bar chart-prune-bar" id="chart-prune-bar">'
+  return '<div class="chart-scale-bar chart-prune-bar" id="chart-prune-bar" hidden>'
     + '<span class="scale-label">Prune stored points</span>'
     + '<div class="chart-scale-pair"><label for="chart-prune-scope">Metric</label>'
     +   '<select id="chart-prune-scope">' + scopeOpts + '</select></div>'
@@ -943,7 +1012,7 @@ async function previewChartPrune(container, viewMode) {
 // grey rings — told apart by shape and lightness, not by a red/green hue pair
 // that a colour-blind reader (and anyone, on a green metric) cannot separate.
 function _createPruneChart(canvas, key, s, colorIdx) {
-  const color = CHART_COLORS[colorIdx % CHART_COLORS.length];
+  const color = chartColor(colorIdx);
   const xy = pts => pts.map(p => ({x: p[0], y: p[1]}));
   const chart = new Chart(canvas, {
     type: 'line',
@@ -957,7 +1026,7 @@ function _createPruneChart(canvas, key, s, colorIdx) {
     ]},
     options: {
       responsive: true, animation: false,
-      plugins: {legend: {display: true, labels: {font: {family: "'IBM Plex Mono'"},
+      plugins: {legend: {display: true, labels: {font: {family: chartFontFamily()},
                                                  usePointStyle: true}}},
       scales: {
         x: Object.assign({type: 'linear'}, buildChartScaleConfig('Step', null, 'x')),
@@ -1078,7 +1147,7 @@ function _chartsSheetCanvas(items) {
   ctx.fillStyle = ink.bg;
   ctx.fillRect(0, 0, sheet.width, sheet.height);
   ctx.fillStyle = ink.fg;
-  ctx.font = (13 * scale) + "px 'IBM Plex Mono', monospace";
+  ctx.font = (13 * scale) + 'px ' + chartFontFamily();
   ctx.textBaseline = 'top';
   list.forEach((item, i) => {
     const col = i % cols, row = Math.floor(i / cols);

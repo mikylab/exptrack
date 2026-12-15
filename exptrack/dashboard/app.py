@@ -15,6 +15,7 @@ import errno
 import html
 import os
 import secrets
+import socket
 import socketserver
 import sys
 import webbrowser
@@ -33,6 +34,16 @@ from .handler import (
 # boot fires ~8 API calls at once on top of the shell + CSS/JS bundles + the
 # vendored Chart.js, so the stdlib default of 5 is below a single page load.
 _REQUEST_QUEUE_SIZE = 64
+
+
+def _something_listens(host: str, port: int) -> bool:
+    """Whether a process accepts connections on *port* (a short local probe)."""
+    probe = {"": "127.0.0.1", "0.0.0.0": "127.0.0.1", "::": "::1"}.get(host, host)
+    try:
+        with socket.create_connection((probe, port), timeout=0.5):
+            return True
+    except OSError:
+        return False
 
 
 class DashboardServer(ThreadingHTTPServer):
@@ -56,6 +67,12 @@ class DashboardServer(ThreadingHTTPServer):
 
     daemon_threads = True
     request_queue_size = _REQUEST_QUEUE_SIZE
+    # On Windows SO_REUSEADDR (the stdlib HTTPServer default) lets a second
+    # socket bind a port another process is *listening* on: a second dashboard
+    # started on 7399 with no error while the first kept answering its
+    # requests. There the bind is exclusive instead (see server_bind), so a
+    # taken port fails loudly. POSIX SO_REUSEADDR only skips TIME_WAIT.
+    allow_reuse_address = os.name != "nt"
 
     def server_bind(self):
         """Bind the socket without the stdlib's reverse-DNS lookup.
@@ -77,10 +94,36 @@ class DashboardServer(ThreadingHTTPServer):
         and the lookup buys nothing. Host-header checking is a separate,
         explicit allow-list (``allowed_host``), never this field.
         """
-        socketserver.TCPServer.server_bind(self)
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+        if os.name == "nt" and exclusive is not None:
+            self._bind_exclusive(exclusive)
+        else:
+            socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name = host
         self.server_port = port
+
+    def _bind_exclusive(self, exclusive: int) -> None:
+        """Windows: bind so that a port another process listens on is refused.
+
+        An exclusive bind is also refused while a stopped dashboard's closed
+        connections sit in TIME_WAIT (up to a few minutes), which read as
+        "another dashboard is running" right after `ui stop`. So a refused
+        exclusive bind is checked: if nothing accepts a connection on the
+        port, nobody is listening and a plain bind is used instead.
+        """
+        self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        try:
+            socketserver.TCPServer.server_bind(self)
+            return
+        except OSError as e:
+            if e.errno != errno.EADDRINUSE and getattr(e, "winerror", None) != 10048:
+                raise
+            host, port = self.server_address[:2]
+            if _something_listens(host, port):
+                raise
+        self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 0)
+        socketserver.TCPServer.server_bind(self)
 
     def process_request_thread(self, request, client_address):
         """Serve one connection, then drop this thread's SQLite connection.
@@ -301,7 +344,9 @@ def main(host: str = "127.0.0.1", port: int = 7331, no_auth: bool = False,
         if e.errno == errno.EADDRINUSE:
             print(f"[exptrack] Port {port} is already in use. A previous "
                   f"dashboard may still be running.", file=sys.stderr)
-            print(f"[exptrack]   List it:  lsof -i :{port}", file=sys.stderr)
+            find = (f"netstat -ano | findstr :{port}" if os.name == "nt"
+                    else f"lsof -i :{port}")
+            print(f"[exptrack]   List it:  {find}", file=sys.stderr)
             print(f"[exptrack]   Kill it:  exptrack ui stop --port {port}",
                   file=sys.stderr)
             sys.exit(1)

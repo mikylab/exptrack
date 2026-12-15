@@ -1,22 +1,4 @@
-"""
-exptrack/cli/main.py — Entry point and argument parser
-
-exptrack init [name]          init project (writes config + .gitignore)
-exptrack run script.py [args] run a script with tracking
-exptrack ls [-n N]            list experiments
-exptrack show <id>            full details
-exptrack diff <id>            print captured git diff
-exptrack compare <id1> <id2>  side-by-side param+metric comparison
-exptrack history <nb> [id]    show notebook cell history for an experiment
-exptrack tag <id> <tag>       add tag
-exptrack note <id> <text>     add note
-exptrack rm <id>              delete experiment
-exptrack clean                remove all failed runs
-exptrack compact              strip git diffs to reclaim space (keeps results)
-exptrack stale --hours N      mark killed runs as failed
-exptrack upgrade              run schema migrations
-exptrack ui                   launch web dashboard
-"""
+"""exptrack/cli/main.py — entry point, argument parser and `_DISPATCH` table."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +17,6 @@ from .admin_cmds import (
     cmd_stale,
     cmd_storage,
     cmd_ui,
-    cmd_ui_stop,
     cmd_upgrade,
 )
 from .help_cmds import cmd_docs, cmd_examples
@@ -45,6 +26,7 @@ from .inspect_cmds import (
     cmd_export,
     cmd_history,
     cmd_ls,
+    cmd_recap,
     cmd_show,
     cmd_source,
     cmd_timeline,
@@ -59,6 +41,7 @@ from .mutate_cmds import (
     cmd_delete_tag,
     cmd_edit_note,
     cmd_finish,
+    cmd_name_keys,
     cmd_note,
     cmd_primary_metric,
     cmd_reference,
@@ -87,6 +70,7 @@ from .pipeline_cmds import (
 )
 from .project_cmds import cmd_project
 from .session_cmds import cmd_session, cmd_sessions
+from .tidy_cmds import cmd_tidy
 from .tunnel_cmds import cmd_tunnel
 
 
@@ -114,6 +98,12 @@ def _add_run_start_args(parser):
     parser.add_argument("--resume",     nargs="?", const="latest", default=None,
                         metavar="EXP_ID",
                         help="Resume a previous experiment instead of starting new")
+
+
+def _format_alias(value: str) -> str:
+    """`md` is what people type for markdown; argparse checks choices after
+    this, so the alias never needs listing beside the real name."""
+    return {"md": "markdown"}.get(value, value)
 
 
 def _build_parser():
@@ -233,7 +223,8 @@ def _build_parser():
     # ── Schema management ────────────────────────────────────────────────────
     p_up = sub.add_parser("upgrade", help="Run schema migrations")
     p_up.add_argument("--reinstall", action="store_true",
-                      help="Also pip install -e . after migration")
+                      help="Also reinstall exptrack itself (its editable checkout, "
+                           "or the same version from the index)")
 
     # ── Inspection ────────────────────────────────────────────────────────────
     p_ls = sub.add_parser("ls", help="List experiments (default: most recent 20)")
@@ -279,9 +270,14 @@ def _build_parser():
                        help="Include runs still in progress")
     p_top.add_argument("--exclude-failed", action="store_true",
                        help="Exclude failed runs (they are included by default)")
+    p_top.add_argument("--per-run", action="store_true",
+                       help="One line per run; by default runs that differ only "
+                            "in their seed are averaged into one configuration")
 
     p_vsref = sub.add_parser("vs-reference",
         help="Every run measured against the pinned reference")
+    p_vsref.add_argument("ids", nargs="*", metavar="id",
+                         help="Only these runs (id prefixes); default: the recent runs")
     p_vsref.add_argument("-n", type=int, default=50,
                          help="How many recent runs to show (default 50)")
     p_vsref.add_argument("--script", default="",
@@ -309,6 +305,7 @@ def _build_parser():
     p_cmp.add_argument("--seq2", type=int, default=None,
                        help="Timeline seq point 2 (within-experiment comparison)")
     p_cmp.add_argument("--format", choices=["table", "markdown", "html"], default="table",
+                       type=_format_alias,
                        help="table (default) prints the terminal view; markdown/html "
                             "print the comparison the dashboard's Copy produces")
     p_cmp.add_argument("--best", action="store_true",
@@ -323,7 +320,8 @@ def _build_parser():
                       help="Filter by event type")
 
     p_hist = sub.add_parser("history", help="Show notebook cell snapshot history")
-    p_hist.add_argument("notebook")
+    p_hist.add_argument("notebook", nargs="?", default="",
+                        help="Notebook name (omit to list the notebooks with history)")
     p_hist.add_argument("id", nargs="?", default="")
 
     p_tag = sub.add_parser("tag", help="Add a tag to one or more experiments")
@@ -342,7 +340,21 @@ def _build_parser():
                           help="Skip confirmation prompt")
 
     p_note = sub.add_parser("note", help="Append a note to an experiment")
-    p_note.add_argument("id"); p_note.add_argument("text")
+    p_note.add_argument("id", nargs="?", default=None)
+    p_note.add_argument("text", nargs="?", default=None)
+    p_note.add_argument("--last", action="store_true",
+                        help="Note the newest run: exptrack note --last \"why\"")
+
+    p_recap = sub.add_parser("recap",
+        help="What you ran lately, per script: best result, settings tried, failures, notes")
+    p_recap.add_argument("--since", default="7d",
+                         help="7d (default), 24h, or a date (2026-08-01)")
+    p_recap.add_argument("--format", choices=["text", "markdown", "json"], default="text",
+                         type=_format_alias, help="markdown (or md) to paste into a doc")
+    p_recap.add_argument("--yes", "-y", action="store_true",
+                         help="Overwrite FILE without asking")
+    p_recap.add_argument("-o", "--output", default=None, metavar="FILE",
+                         help="Write to FILE (UTF-8) instead of stdout")
 
     p_variant = sub.add_parser(
         "variant-of",
@@ -364,6 +376,16 @@ def _build_parser():
                       help="Set for one run instead of the whole project")
     p_pm.add_argument("--clear", action="store_true",
                       help="Clear the primary metric at that level")
+
+    p_nk = sub.add_parser(
+        "name-keys",
+        help="Show, set or clear which settings a script's run names show")
+    p_nk.add_argument("script", nargs="?", default="",
+                      help="Script, e.g. train.py or scripts/train.py; omit to list all")
+    p_nk.add_argument("keys", nargs="*", default=[],
+                      help="Settings, in the order the name should show them")
+    p_nk.add_argument("--clear", action="store_true",
+                      help="Go back to naming by what changed since the previous run")
 
     p_ref = sub.add_parser(
         "reference",
@@ -400,6 +422,7 @@ def _build_parser():
     p_export = sub.add_parser("export", help="Export experiment data (JSON, markdown, or CSV)")
     p_export.add_argument("id", nargs="?", default=None)
     p_export.add_argument("--format", choices=["json", "markdown", "text", "html", "csv", "tsv", "params", "params-flags", "params-json", "params-md", "params-tsv"], default="json",
+                          type=_format_alias,
                           help="markdown/text/html are the readable forms; html "
                                "is a page that opens in a browser or imports into "
                                "OneNote/Word with real tables")
@@ -413,25 +436,51 @@ def _build_parser():
     p_export.add_argument("--max-artifacts", type=int, default=None, metavar="N",
                           help="Artifacts to list before summarising the rest "
                                "by type and directory (0 for all)")
+    p_export.add_argument("--skip", default=None, metavar="SECTIONS",
+                          help="markdown/text/html: comma-separated sections to leave "
+                               "out — notes, params, variables, metrics, artifacts, "
+                               "environment, packages, timeline, code")
     p_export.add_argument("--full", action="store_true",
                           help="Complete export: every metric point (metrics_series) "
                                "and every artifact, for round-tripping. Default is a "
                                "summary — one line per metric key, capped artifact list")
 
-    p_rm = sub.add_parser("rm", help="Delete one or more experiments and their output files")
+    p_rm = sub.add_parser("rm", help="Move runs to the Trash (--permanent deletes them)")
     p_rm.add_argument("id", nargs="+", help="Experiment ID(s) to delete")
     p_rm.add_argument("--yes", "-y", action="store_true",
                       help="Skip confirmation prompt (required to script a delete)")
+    p_rm.add_argument("--permanent", action="store_true",
+                      help="Delete for good, with the output files, instead of moving "
+                           "to the Trash")
     p_rm.add_argument("--keep-files", action="store_true",
-                      help="Delete the run's records but leave its output files on disk")
+                      help="With --permanent (implies it): delete the run's records "
+                           "but leave its output files on disk")
     p_rm.add_argument("--trash", action="store_true",
-                      help="Move to the Trash instead of deleting permanently "
-                           "(recoverable with `exptrack restore-run`)")
+                      help=argparse.SUPPRESS)  # the default now; kept for old scripts
     p_rm.add_argument("--shared-files", choices=("keep", "delete"), default=None,
                       help="What to do with files another run also uses (or that "
                            "were written after this run ended): keep them (the "
                            "default) or delete them too. Interactive runs are "
-                           "asked; scripts must say which they mean")
+                           "asked; scripts must say which they mean. Implies --permanent")
+
+    p_tidy = sub.add_parser("tidy",
+        help="What looks safe to clean up, and cleaning it up (the report changes nothing)")
+    p_tidy.add_argument("--apply", metavar="GROUPS",
+                        help="crashed,duplicates,stale,checkpoints,orphans, or all "
+                             "(the three run groups): runs go to the Trash; files to "
+                             "the system Trash, or .exptrack/trash/ on Windows")
+    p_tidy.add_argument("--empty-trash", action="store_true",
+                        help="Delete for good what has been in the Trash longer than "
+                             "the grace period (30 days)")
+    p_tidy.add_argument("--yes", "-y", action="store_true", help="Skip the confirmation")
+    p_tidy.add_argument("--list", dest="list_all", action="store_true",
+                        help="List every item, not the first few of each group")
+    p_tidy.add_argument("--stale-days", type=int, default=None, metavar="N",
+                        help="How old an unmarked run must be to count as stale (default 60)")
+    p_tidy.add_argument("--trash-days", type=int, default=None, metavar="N",
+                        help="The Trash grace period in days (default 30)")
+    p_tidy.add_argument("--json", dest="json_output", action="store_true",
+                        help="The report as JSON")
     p_unlink = sub.add_parser("unlink-artifact",
         help="Detach a file from a run (removes the record, never the file)")
     p_unlink.add_argument("id", help="Experiment ID")
@@ -521,12 +570,6 @@ def _build_parser():
     p_ui_logs = ui_sub.add_parser("logs", help="Show the background dashboard's log")
     p_ui_logs.add_argument("-n", "--lines", type=int, default=20)
     p_ui_logs.add_argument("-f", "--follow", action="store_true")
-
-    p_ui_stop = sub.add_parser("ui-stop",
-                                help="Deprecated alias for `exptrack ui stop`")
-    p_ui_stop.add_argument("--port", type=int, default=7331)
-    p_ui_stop.add_argument("--force", action="store_true",
-                           help="Escalate to SIGKILL if SIGTERM is not enough")
 
     # No top-level `name` positional here: an optional positional placed
     # before add_subparsers() competes with the subparser for the first
@@ -812,6 +855,7 @@ _DISPATCH = {
     "note":         cmd_note,
     "variant-of":   cmd_variant_of,
     "primary-metric": cmd_primary_metric,
+    "name-keys":    cmd_name_keys,
     "reference":    cmd_reference,
     "edit-note":    cmd_edit_note,
     "study":        cmd_study,
@@ -823,11 +867,12 @@ _DISPATCH = {
     "watch":        cmd_watch,
     "verify":       cmd_verify,
     "rm":           cmd_rm,
+    "tidy":         cmd_tidy,
+    "recap":        cmd_recap,
     "trash":        cmd_trash,
     "restore-run":  cmd_restore_run,
     "clean":        cmd_clean,
     "ui":           cmd_ui,
-    "ui-stop":      cmd_ui_stop,
     "tunnel":       cmd_tunnel,
     "sessions":     cmd_sessions,
     "session":      cmd_session,

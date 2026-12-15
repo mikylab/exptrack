@@ -19,9 +19,30 @@ import sys
 from datetime import datetime
 
 from ..core.db import get_db
+from ..core.utils import like_prefix
 from ..sessions.manager import build_tree
 from ..sessions.tree import find_session, list_sessions, render_ascii
-from .formatting import G, R, Y, bold, col, confirm, dim
+from .formatting import G, Y, bold, col, confirm, die, dim
+
+
+def _resolve_node(prefix: str, cols: str = "id", live_only: bool = False):
+    """The one node lookup by id prefix; dies on no match or an ambiguous one.
+
+    Every node command used `WHERE id LIKE ? LIMIT 1`, so an ambiguous prefix
+    acted on whichever node SQLite returned first — `purge-node a` could
+    permanently delete a node the user never named — and `%` matched them all.
+    """
+    conn = get_db()
+    where = "id LIKE ? ESCAPE '\\'" + (" AND deleted_at IS NULL" if live_only else "")
+    rows = conn.execute(
+        f"SELECT {cols} FROM session_nodes WHERE {where} LIMIT 2",
+        (like_prefix(prefix) + "%",),
+    ).fetchall()
+    if not rows or not prefix:
+        die(f"node not found: {prefix}")
+    if len(rows) > 1:
+        die(f"ambiguous node id prefix '{prefix}' — provide a longer prefix")
+    return rows[0]
 
 
 def cmd_sessions(args):
@@ -50,8 +71,7 @@ def cmd_session_show(args):
     """Render a session tree."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"session not found: {args.id_or_name}")
     tree = build_tree(s["id"])
     print(render_ascii(tree))
 
@@ -60,8 +80,7 @@ def cmd_session_nodes(args):
     """List all nodes in a session (flat, for scripting)."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"session not found: {args.id_or_name}")
     conn = get_db()
     rows = conn.execute(
         "SELECT id, parent_id, node_type, label, seq, created_at, deleted_at "
@@ -89,9 +108,8 @@ def cmd_session_rm(args):
     permanent delete; a session study keeps them grouped)."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import delete_session
+        die(f"session not found: {args.id_or_name}")
+    from ..sessions.lifecycle import delete_session
     permanent = getattr(args, "permanent", False)
     delete_session(s["id"], permanent=permanent)
     if permanent:
@@ -105,9 +123,8 @@ def cmd_session_restore(args):
     """Restore a soft-deleted session from the Trash."""
     s = find_session(args.id_or_name, include_trashed=True)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import restore_session
+        die(f"session not found: {args.id_or_name}")
+    from ..sessions.lifecycle import restore_session
     if restore_session(s["id"]):
         print(col(f"restored session {s['id'][:8]} ({s['name']})", G))
     else:
@@ -118,19 +135,16 @@ def cmd_session_purge(args):
     """Permanently delete a trashed session (no undo)."""
     s = find_session(args.id_or_name, include_trashed=True)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"session not found: {args.id_or_name}")
     if not s.get("deleted_at"):
-        print(col(f"session {s['id'][:8]} is not in the Trash — "
-                  f"move it there first with `exptrack session rm`", Y),
-              file=sys.stderr)
-        sys.exit(1)
+        die(f"session {s['id'][:8]} is not in the Trash — "
+            f"move it there first with `exptrack session rm`")
     if not confirm(f"Permanently delete session '{s['name']}' and all its "
                    f"nodes? This cannot be undone [y/N] ",
                    getattr(args, "yes", False)):
         print(dim("aborted"))
         return
-    from ..sessions.manager import purge_session
+    from ..sessions.lifecycle import purge_session
     purge_session(s["id"])
     print(col(f"permanently deleted session {s['id'][:8]} ({s['name']})", G))
 
@@ -140,14 +154,11 @@ def cmd_session_finalize(args):
     it. Materializes the recommended un-promoted nodes (or just --node ones)."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import finalize_session, finalize_session_preview
+        die(f"session not found: {args.id_or_name}")
+    from ..sessions.lifecycle import finalize_session, finalize_session_preview
     prev = finalize_session_preview(s["id"])
     if not prev.get("ok"):
-        print(col(prev.get("error", "could not preview session"), R),
-              file=sys.stderr)
-        sys.exit(1)
+        die(prev.get("error", "could not preview session"))
 
     nodes = getattr(args, "nodes", None)
     soft_delete = not getattr(args, "keep", False)
@@ -176,8 +187,7 @@ def cmd_session_finalize(args):
     res = finalize_session(s["id"], node_ids=nodes, study=study,
                            soft_delete=soft_delete)
     if not res.get("ok"):
-        print(col(res.get("error", "finalize failed"), R), file=sys.stderr)
-        sys.exit(1)
+        die(res.get("error", "finalize failed"))
     print(col(f"materialized {len(res['materialized'])} node(s), "
               f"grouped {res['grouped']} run(s) under study '{res['study']}'", G))
     for e in res.get("errors", []):
@@ -190,23 +200,13 @@ def cmd_session_finalize(args):
 def cmd_session_rm_node(args):
     """Cascade-delete a single node and its descendants by id prefix.
     Refuses to delete the session root."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, label, node_type FROM session_nodes WHERE id LIKE ? LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import delete_node, preview_node_delete
+    row = _resolve_node(args.node_id, "id, label, node_type")
+    from ..sessions.lifecycle import delete_node, preview_node_delete
     preview = preview_node_delete(row["id"])
     if not preview:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"node not found: {args.node_id}")
     if preview.get("is_root"):
-        print(col("cannot delete session root — use `exptrack session rm` instead", R),
-              file=sys.stderr)
-        sys.exit(1)
+        die("cannot delete session root — use `exptrack session rm` instead")
     label = preview.get("label") or "(unlabeled)"
     summary = (f"{preview['node_type']} \"{label}\" "
                f"({preview['nodes']} node{'s' if preview['nodes'] != 1 else ''}, "
@@ -219,30 +219,19 @@ def cmd_session_rm_node(args):
         return
     r = delete_node(row["id"])
     if not r.get("ok"):
-        print(col(f"error: {r.get('error', 'unknown')}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"error: {r.get('error', 'unknown')}")
     print(col(f"deleted {summary}", G))
 
 
 def cmd_session_restore_node(args):
     """Restore a soft-deleted node (and its trashed subtree) by id prefix."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, label, node_type, deleted_at FROM session_nodes "
-        "WHERE id LIKE ? LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
+    row = _resolve_node(args.node_id, "id, label, node_type, deleted_at")
     if row["deleted_at"] is None:
-        print(col(f"node {row['id'][:8]} is not in the trash", Y), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import restore_node
+        die(f"node {row['id'][:8]} is not in the trash")
+    from ..sessions.lifecycle import restore_node
     r = restore_node(row["id"])
     if not r.get("ok"):
-        print(col(f"error: {r.get('error', 'unknown')}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"error: {r.get('error', 'unknown')}")
     label = row["label"] or "(unlabeled)"
     print(col(f"restored {row['node_type']} \"{label}\" ({r['nodes']} node"
               f"{'s' if r['nodes'] != 1 else ''})", G))
@@ -250,19 +239,10 @@ def cmd_session_restore_node(args):
 
 def cmd_session_purge_node(args):
     """Permanently delete a trashed node and its subtree by id prefix."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, label, node_type, deleted_at FROM session_nodes "
-        "WHERE id LIKE ? LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
+    row = _resolve_node(args.node_id, "id, label, node_type, deleted_at")
     if row["deleted_at"] is None:
-        print(col(f"node {row['id'][:8]} is not in the trash — "
-                  f"use `session rm-node` to trash it first", Y), file=sys.stderr)
-        sys.exit(1)
+        die(f"node {row['id'][:8]} is not in the trash — "
+            f"use `session rm-node` to trash it first")
     label = row["label"] or "(unlabeled)"
     if not getattr(args, "yes", False):
         print(f"Permanently delete {row['node_type']} \"{label}\" and its trashed "
@@ -270,11 +250,10 @@ def cmd_session_purge_node(args):
     if not confirm("Continue? [y/N] ", getattr(args, "yes", False)):
         print(col("aborted", Y))
         return
-    from ..sessions.manager import purge_node
+    from ..sessions.lifecycle import purge_node
     r = purge_node(row["id"])
     if not r.get("ok"):
-        print(col(f"error: {r.get('error', 'unknown')}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"error: {r.get('error', 'unknown')}")
     print(col(f"permanently deleted {r['nodes']} node"
               f"{'s' if r['nodes'] != 1 else ''}", G))
 
@@ -283,9 +262,8 @@ def cmd_session_empty_trash(args):
     """Permanently delete every trashed node in a session."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import empty_trash, list_trashed_nodes
+        die(f"session not found: {args.id_or_name}")
+    from ..sessions.lifecycle import empty_trash, list_trashed_nodes
     n = len(list_trashed_nodes(s["id"]))
     if not n:
         print(dim("(trash is already empty)"))
@@ -305,9 +283,8 @@ def cmd_session_trash(args):
     """List a session's trashed nodes (the per-session Trash view)."""
     s = find_session(args.id_or_name)
     if not s:
-        print(col(f"session not found: {args.id_or_name}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import list_trashed_nodes
+        die(f"session not found: {args.id_or_name}")
+    from ..sessions.lifecycle import list_trashed_nodes
     rows = list_trashed_nodes(s["id"])
     if not rows:
         print(dim("(trash is empty)"))
@@ -325,94 +302,57 @@ def cmd_session_trash(args):
 
 def cmd_session_rename_node(args):
     """Rename a node's label by id prefix."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, label FROM session_nodes WHERE id LIKE ? AND deleted_at IS NULL "
-        "LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import rename_node
+    row = _resolve_node(args.node_id, "id, label", live_only=True)
+    from ..sessions.lifecycle import rename_node
     r = rename_node(row["id"], args.label)
     if not r.get("ok"):
-        print(col(f"error: {r.get('error', 'unknown')}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"error: {r.get('error', 'unknown')}")
     print(col(f"renamed {row['id'][:8]}: \"{row['label'] or ''}\" → "
               f"\"{r['label']}\"", G))
 
 
 def cmd_session_promote_checkpoint(args):
     """Promote a branch node to a checkpoint by id prefix."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id, label, node_type FROM session_nodes "
-        "WHERE id LIKE ? AND deleted_at IS NULL LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
-    from ..sessions.manager import promote_to_checkpoint
+    row = _resolve_node(args.node_id, "id, label, node_type", live_only=True)
+    from ..sessions.lifecycle import promote_to_checkpoint
     r = promote_to_checkpoint(row["id"])
     if not r.get("ok"):
-        print(col(f"error: {r.get('error', 'unknown')}", R), file=sys.stderr)
-        sys.exit(1)
+        die(f"error: {r.get('error', 'unknown')}")
     print(col(f"promoted {row['id'][:8]} \"{row['label'] or ''}\" "
               f"({row['node_type']} → checkpoint)", G))
 
 
 def cmd_session_note(args):
     """Annotate a node by id (prefix match)."""
-    conn = get_db()
-    row = conn.execute(
-        "SELECT id FROM session_nodes WHERE id LIKE ? LIMIT 1",
-        (args.node_id + "%",),
-    ).fetchone()
-    if not row:
-        print(col(f"node not found: {args.node_id}", R), file=sys.stderr)
-        sys.exit(1)
-    conn.execute("UPDATE session_nodes SET note=? WHERE id=?", (args.text, row["id"]))
-    conn.commit()
+    row = _resolve_node(args.node_id, "id")
+    from ..sessions.lifecycle import set_node_note
+    if not set_node_note(row["id"], args.text).get("ok"):
+        die(f"node not found: {args.node_id}")
     print(col(f"noted {row['id'][:8]}", G))
+
+
+_SESSION_DISPATCH = {
+    "show": cmd_session_show,
+    "nodes": cmd_session_nodes,
+    "rm": cmd_session_rm,
+    "restore": cmd_session_restore,
+    "purge": cmd_session_purge,
+    "finalize": cmd_session_finalize,
+    "rm-node": cmd_session_rm_node,
+    "restore-node": cmd_session_restore_node,
+    "purge-node": cmd_session_purge_node,
+    "empty-trash": cmd_session_empty_trash,
+    "trash": cmd_session_trash,
+    "rename-node": cmd_session_rename_node,
+    "promote-checkpoint": cmd_session_promote_checkpoint,
+    "note": cmd_session_note,
+}
 
 
 def cmd_session(args):
     """Dispatch for `exptrack session <subcommand>`."""
-    sub = getattr(args, "session_sub", None)
-    if sub == "show":
-        cmd_session_show(args)
-    elif sub == "nodes":
-        cmd_session_nodes(args)
-    elif sub == "rm":
-        cmd_session_rm(args)
-    elif sub == "restore":
-        cmd_session_restore(args)
-    elif sub == "purge":
-        cmd_session_purge(args)
-    elif sub == "finalize":
-        cmd_session_finalize(args)
-    elif sub == "rm-node":
-        cmd_session_rm_node(args)
-    elif sub == "restore-node":
-        cmd_session_restore_node(args)
-    elif sub == "purge-node":
-        cmd_session_purge_node(args)
-    elif sub == "empty-trash":
-        cmd_session_empty_trash(args)
-    elif sub == "trash":
-        cmd_session_trash(args)
-    elif sub == "rename-node":
-        cmd_session_rename_node(args)
-    elif sub == "promote-checkpoint":
-        cmd_session_promote_checkpoint(args)
-    elif sub == "note":
-        cmd_session_note(args)
-    else:
-        print("usage: exptrack session "
-              "{show|nodes|rm|restore|purge|finalize|rm-node|restore-node|"
-              "purge-node|empty-trash|trash|rename-node|promote-checkpoint|"
-              "note} <id> [...]",
-              file=sys.stderr)
-        sys.exit(2)
+    fn = _SESSION_DISPATCH.get(getattr(args, "session_sub", None))
+    if fn is None:
+        die("usage: exptrack session {" + "|".join(_SESSION_DISPATCH)
+            + "} <id> [...]", code=2)
+    fn(args)

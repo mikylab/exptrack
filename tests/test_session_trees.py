@@ -204,7 +204,7 @@ def test_build_tree_exposes_setup_fields(tmp_project):
 def test_promote_branch_to_checkpoint(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import promote_to_checkpoint
+    from exptrack.sessions.lifecycle import promote_to_checkpoint
 
     sm = SessionManager()
     sm.start("s", "nb.ipynb")
@@ -229,7 +229,7 @@ def test_materialize_carries_setup_images_and_lineage(tmp_project, tmp_path):
     context."""
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     # a real file so file_hash() succeeds and the artifact is registered
     img = tmp_path / "loss.png"
@@ -278,7 +278,7 @@ def test_materialize_stores_full_cell_source_for_view_source(tmp_project):
     from exptrack.capture.cell_lineage import get_cell_source
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sm.start("explore", "nb.ipynb")
@@ -313,7 +313,7 @@ def test_session_origin_surfaced_in_detail(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.core.queries import get_experiment_detail
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sm.start("explore", "nb.ipynb")
@@ -690,7 +690,7 @@ def test_session_finalize(tmp_project):
     session's study, and soft-deletes the session."""
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import finalize_session, finalize_session_preview
+    from exptrack.sessions.lifecycle import finalize_session, finalize_session_preview
 
     sm = SessionManager()
     sid = sm.start("graduate-me")
@@ -731,7 +731,7 @@ def test_materialize_folds_in_ancestor_code(tmp_project):
 
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sm.start("sens")
@@ -777,7 +777,7 @@ def test_materialize_attributes_window_metrics(tmp_project):
     from exptrack.core import Experiment
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sid = sm.start("metric-attr")
@@ -846,11 +846,8 @@ def test_dashboard_session_routes(tmp_project):
 def test_delete_node_cascades_to_descendants(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import (
-        build_tree,
-        delete_node,
-        preview_node_delete,
-    )
+    from exptrack.sessions.lifecycle import delete_node, preview_node_delete
+    from exptrack.sessions.manager import build_tree
 
     sm = SessionManager()
     sid = sm.start("cascade")
@@ -890,7 +887,7 @@ def test_delete_node_cascades_to_descendants(tmp_project):
 
 def test_delete_node_refuses_root(tmp_project):
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm = SessionManager()
     sm.start("root-protect")
@@ -908,7 +905,7 @@ def test_delete_node_refuses_root(tmp_project):
 def test_delete_node_preserves_linked_experiment(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm = SessionManager()
     sm.start("exp-preserve")
@@ -937,12 +934,8 @@ def test_delete_node_preserves_linked_experiment(tmp_project):
 
 def test_restore_node_brings_back_subtree(tmp_project):
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import (
-        build_tree,
-        delete_node,
-        list_trashed_nodes,
-        restore_node,
-    )
+    from exptrack.sessions.lifecycle import delete_node, list_trashed_nodes, restore_node
+    from exptrack.sessions.manager import build_tree
 
     sm = SessionManager()
     sid = sm.start("restore-test")
@@ -974,7 +967,7 @@ def test_restore_node_brings_back_subtree(tmp_project):
 
 def test_restore_node_refuses_live_node(tmp_project):
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import restore_node
+    from exptrack.sessions.lifecycle import restore_node
 
     sm = SessionManager()
     sm.start("not-trashed")
@@ -990,11 +983,8 @@ def test_restore_node_revives_trashed_parent(tmp_project):
     was deleted as part of the same cascade), restore must bring the parent
     back too — otherwise the child renders as an orphan."""
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import (
-        build_tree,
-        delete_node,
-        restore_node,
-    )
+    from exptrack.sessions.lifecycle import delete_node, restore_node
+    from exptrack.sessions.manager import build_tree
 
     sm = SessionManager()
     sid = sm.start("orphan-guard")
@@ -1069,7 +1059,7 @@ def test_record_cell_rerun_refreshes_output(tmp_project):
 
 def test_purge_node_requires_trashed(tmp_project):
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node, purge_node
+    from exptrack.sessions.lifecycle import delete_node, purge_node
 
     sm = SessionManager()
     sm.start("s", "nb.ipynb")
@@ -1087,7 +1077,7 @@ def test_purge_node_requires_trashed(tmp_project):
 def test_purge_node_removes_row_for_good(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node, list_trashed_nodes, purge_node
+    from exptrack.sessions.lifecycle import delete_node, list_trashed_nodes, purge_node
 
     sm = SessionManager()
     sid = sm.start("s", "nb.ipynb")
@@ -1104,7 +1094,8 @@ def test_purge_node_removes_row_for_good(tmp_project):
 
 def test_empty_trash_clears_only_trashed(tmp_project):
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import build_tree, delete_node, empty_trash, list_trashed_nodes
+    from exptrack.sessions.lifecycle import delete_node, empty_trash, list_trashed_nodes
+    from exptrack.sessions.manager import build_tree
 
     sm = SessionManager()
     sid = sm.start("s", "nb.ipynb")
@@ -1133,7 +1124,7 @@ def test_purge_preserves_linked_experiment(tmp_project):
     from exptrack.core import Experiment
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node, purge_node
+    from exptrack.sessions.lifecycle import delete_node, purge_node
 
     sm = SessionManager()
     sm.start("s", "nb.ipynb")
@@ -1209,7 +1200,7 @@ def test_branch_collision_merges_on_identical_rerun(tmp_project):
 def test_rename_node(tmp_project):
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node, rename_node
+    from exptrack.sessions.lifecycle import delete_node, rename_node
 
     sm = SessionManager()
     sm.start("s")
@@ -1270,7 +1261,7 @@ def test_purge_node_trashes_attached_images(tmp_project, monkeypatch):
     Trash (via the shared helper) and reports the count."""
     import exptrack.core.db as dbmod
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node, purge_node
+    from exptrack.sessions.lifecycle import delete_node, purge_node
 
     moved = []
     monkeypatch.setattr(dbmod, "_trash_or_local",
@@ -1295,7 +1286,7 @@ def test_link_experiment_link_change_unlink(tmp_project):
     from exptrack.core import Experiment
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import link_experiment
+    from exptrack.sessions.materialize import link_experiment
 
     sm = SessionManager()
     sm.start("link-flow")
@@ -1334,7 +1325,7 @@ def test_link_experiment_link_change_unlink(tmp_project):
 def test_link_experiment_rejects_bad_ids(tmp_project):
     """Unknown node or experiment id is reported, not silently linked."""
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import link_experiment
+    from exptrack.sessions.materialize import link_experiment
 
     sm = SessionManager()
     sm.start("bad-ids")
@@ -1541,7 +1532,7 @@ def test_materialize_attributes_metrics_across_a_branch_revisit(tmp_project):
     from exptrack.core import Experiment
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager, set_current_session
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sm.start("revisit")
@@ -1576,7 +1567,7 @@ def test_materialize_falls_back_to_the_time_window_for_untagged_metrics(tmp_proj
     from exptrack.core import Experiment
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager, set_current_session
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     sm = SessionManager()
     sm.start("legacy")
@@ -1609,7 +1600,7 @@ def test_materialize_does_not_double_wrap_a_node_diff_ref(tmp_project, monkeypat
     from exptrack.core.db import get_db, resolve_git_diff
     from exptrack.sessions import SessionManager
     from exptrack.sessions import manager as mgr
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     monkeypatch.setattr(mgr, "_git", lambda *a: "abc123")
     monkeypatch.setattr(mgr.SessionManager, "_compute_diff_vs_checkpoint",
@@ -1642,7 +1633,7 @@ def test_materialize_caps_replayed_cell_previews(tmp_project):
 
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import materialize_experiment
+    from exptrack.sessions.materialize import materialize_experiment
 
     big = "\n".join(f"row_{i} = {i}" for i in range(400))
     sm = SessionManager()
@@ -1673,7 +1664,7 @@ def test_end_abandons_a_branch_whose_only_children_are_trashed(tmp_project):
     """A branch is open if nothing live follows it."""
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm = SessionManager()
     sm.start("abandon")
@@ -1698,7 +1689,7 @@ def test_delete_node_leaves_a_usable_current_node(tmp_project):
     """
     from exptrack.core.db import get_db
     from exptrack.sessions import SessionManager, set_current_session
-    from exptrack.sessions.manager import delete_node
+    from exptrack.sessions.lifecycle import delete_node
 
     sm = SessionManager()
     sm.start("orphan")
@@ -1726,7 +1717,7 @@ def test_delete_node_leaves_a_usable_current_node(tmp_project):
 def test_finalize_ignores_nodes_from_another_session(tmp_project):
     """A stray node id can't be materialized into this session's study."""
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import finalize_session
+    from exptrack.sessions.lifecycle import finalize_session
 
     other = SessionManager()
     other.start("other")
@@ -1752,7 +1743,7 @@ def test_link_experiment_escapes_like_wildcards(tmp_project):
     """An id containing a LIKE wildcard doesn't match an arbitrary run."""
     from exptrack.core import Experiment
     from exptrack.sessions import SessionManager
-    from exptrack.sessions.manager import link_experiment
+    from exptrack.sessions.materialize import link_experiment
 
     Experiment(name="real")
     sm = SessionManager()

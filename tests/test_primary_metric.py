@@ -427,3 +427,12 @@ def test_the_matrix_states_where_its_metric_was_chosen():
     assert consensus_source(mixed, "acc") == {"source": "study", "study": "s1"}
     mixed["d"] = {"key": "acc", "source": "project"}
     assert consensus_source(mixed, "acc")["source"] == "project"
+
+
+def test_heuristic_prefers_a_held_out_metric(tmp_project):
+    """`train_loss` sorted before `val_acc` and was the guess every run was
+    ranked by."""
+    from exptrack.core.primary_metric import _heuristic_key
+    assert _heuristic_key(["train_loss", "val_acc", "lr"]) == "val_acc"
+    assert _heuristic_key(["train/loss", "test/f1"]) == "test/f1"
+    assert _heuristic_key(["train_loss", "lr"]) == "train_loss"

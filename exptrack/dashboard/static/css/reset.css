@@ -49,6 +49,19 @@
     --compare-accent: #7c3aed;
     --compare-bg: rgba(124, 58, 237, 0.10);
 
+    /* --- Label palette: 8 muted hues for tag/study swatches. A label's index is
+       a stable hash of kind+name (labels.js), so colour is identity, never
+       status. Kept clear of --status-*, --accent, --compare-accent and the
+       branch teal. --- */
+    --label-c0: #9b5d73;
+    --label-c1: #8a6a3d;
+    --label-c2: #6f7f3a;
+    --label-c3: #4b7f8c;
+    --label-c4: #7d6b9e;
+    --label-c5: #b0654a;
+    --label-c6: #5f8a6e;
+    --label-c7: #6f7b8b;
+
     /* --- Session-tree rail. A tree's branches never merge, so lane POSITION
        already separates them — color carries STATE, not identity, and stays
        bounded: --branch-c0 (neutral) = the checkpoint spine, --branch-c1 (one
@@ -139,6 +152,16 @@
     --compare-accent: #a78bfa;
     --compare-bg: rgba(167, 139, 250, 0.18);
 
+    /* Label palette, lifted for the dark canvas. */
+    --label-c0: #c98aa3;
+    --label-c1: #c19a62;
+    --label-c2: #a3b563;
+    --label-c3: #7fb3c1;
+    --label-c4: #a994c9;
+    --label-c5: #d38d72;
+    --label-c6: #8fbd9d;
+    --label-c7: #9aa6b6;
+
     /* Branch rail — brighter variants for the dark canvas; spine stays neutral,
        one calm teal for every branch line, amber for abandoned. */
     --branch-c0: var(--text-2);
@@ -185,7 +208,12 @@
   /* Code, diffs, and raw values stay monospace even though the UI is sans-serif. */
   pre, code,
   .diff-view, .code-diff, .source-view, .tl-code-preview,
-  .code-changes, .var-changes, .reproduce-cmd, .cmd-code,
-  .export-panel pre {
+  .code-changes, .var-changes, .reproduce-cmd, .cmd-code {
     font-family: var(--font-mono);
   }
+
+  /* A visible focus ring for keyboard users on every control. Mouse clicks
+     don't show it (:focus-visible), and inputs that restyle their own focus
+     keep doing so. */
+  :focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
+  input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; }

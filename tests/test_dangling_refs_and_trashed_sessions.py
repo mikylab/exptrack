@@ -238,8 +238,7 @@ def test_trashed_node_group_flags_a_trashed_session(tmp_project, db_conn):
 
 
 def test_list_all_trashed_nodes_exposes_session_deleted(tmp_project, db_conn):
-    from exptrack.sessions.lifecycle import delete_node, delete_session
-    from exptrack.sessions.manager import list_all_trashed_nodes
+    from exptrack.sessions.lifecycle import delete_node, delete_session, list_all_trashed_nodes
 
     _session_with_node_and_run(db_conn)
     delete_node("n1")

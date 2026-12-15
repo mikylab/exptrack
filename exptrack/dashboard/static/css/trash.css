@@ -180,13 +180,6 @@
   .trash-session-note a { color: inherit; text-decoration: underline; }
 
   /* Trash header button */
-  .trash-btn {
-    font-family: inherit; font-size: 12px; padding: 4px 8px;
-    background: transparent; border: 1px solid var(--border); border-radius: 3px;
-    color: var(--muted); cursor: pointer;
-  }
-  .trash-btn:hover { color: var(--fg); background: var(--code-bg); }
-  .trash-btn.has-items { color: var(--fg); }
   .trash-btn-count {
     display: inline-block; margin-left: 4px;
     background: var(--red); color: #fff;

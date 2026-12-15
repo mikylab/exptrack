@@ -71,9 +71,10 @@ def test_logs_prints_the_tail(tmp_project):
     assert "alpha" not in out
 
 
-def test_ui_stop_alias_still_works():
-    args = _build_parser().parse_args(["ui-stop", "--port", "7331"])
-    assert args._subcmd == "ui-stop"
+def test_ui_stop_alias_is_gone():
+    import pytest
+    with pytest.raises(SystemExit):
+        _build_parser().parse_args(["ui-stop"])
 
 
 def test_status_reports_running_for_a_real_detached_process(tmp_project):

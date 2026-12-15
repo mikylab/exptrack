@@ -1050,9 +1050,9 @@ async function logMetric(id) {
   const stepEl = document.getElementById('result-step-' + id);
   if (!keyEl || !valEl) return;
   const key = keyEl.value.trim();
-  if (!key) { alert('Enter a metric key'); return; }
+  if (!key) { toast('Enter a metric key'); return; }
   const value = valEl.value.trim();
-  if (!value || isNaN(parseFloat(value))) { alert('Value must be a number'); return; }
+  if (!value || isNaN(parseFloat(value))) { toast('Value must be a number'); return; }
   const step = stepEl ? stepEl.value.trim() : '';
   const payload = {key, value};
   if (step !== '') payload.step = step;
@@ -1079,33 +1079,20 @@ async function logMetric(id) {
     loadExperiments();
     owlSay('Logged ' + key + ' = ' + d.value + ' (step ' + d.step + ')');
   }
-  else alert(d.error || 'Failed to log metric');
-}
-
-async function deleteResult(id, key) {
-  if (!confirm('Delete result "' + key + '"?')) return;
-  const d = await postApi('/api/experiment/' + id + '/delete-result', {key});
-  if (d.ok) { refreshDetail(id); loadExperiments(); }
-  else alert(d.error || 'Failed to delete result');
-}
-
-async function deleteMetricLast(id, key) {
-  const d = await postApi('/api/experiment/' + id + '/delete-metric', {key, mode: 'last'});
-  if (d.ok) { refreshDetail(id); loadExperiments(); }
-  else alert(d.error || 'Failed to delete metric point');
+  else toast(d.error || 'Failed to log metric');
 }
 
 async function deleteMetric(id, key) {
   if (!confirm('Delete all data points for metric "' + key + '"?')) return;
   const d = await postApi('/api/experiment/' + id + '/delete-metric', {key, mode: 'all'});
   if (d.ok) { refreshDetail(id); loadExperiments(); }
-  else alert(d.error || 'Failed to delete metric');
+  else toast(d.error || 'Failed to delete metric');
 }
 
 async function deleteMetricPoint(id, key, step) {
   const d = await postApi('/api/experiment/' + id + '/delete-metric', {key, mode: 'step', step});
   if (d.ok) { refreshDetail(id); loadExperiments(); owlSay('Deleted point (step ' + step + ')'); }
-  else alert(d.error || 'Failed to delete metric point');
+  else toast(d.error || 'Failed to delete metric point');
 }
 
 function startMetricRename(id, key, td) {
@@ -1126,7 +1113,7 @@ function startMetricRename(id, key, td) {
       if (newKey && newKey !== key) {
         const d = await postApi('/api/experiment/' + id + '/rename-metric', {old_key: key, new_key: newKey});
         if (d.ok) { refreshDetail(id); loadExperiments(); owlSay('Renamed: ' + newKey); return; }
-        else alert(d.error || 'Failed to rename');
+        else toast(d.error || 'Failed to rename');
       }
     }
     td.innerHTML = savedHtml;
@@ -1151,11 +1138,11 @@ function startResultEdit(id, key, td) {
   const restore = () => { td.innerHTML = savedHtml; };
   const save = async () => {
     const val = input.value.trim();
-    if (!val || isNaN(parseFloat(val))) { alert('Value must be a number'); restore(); return; }
+    if (!val || isNaN(parseFloat(val))) { toast('Value must be a number'); restore(); return; }
     if (val === valText) { restore(); return; }
     const d = await postApi('/api/experiment/' + id + '/edit-result', {key, value: val});
     if (d.ok) { refreshDetail(id); loadExperiments(); }
-    else { restore(); alert(d.error || 'Failed'); }
+    else { restore(); toast(d.error || 'Failed'); }
   };
   input.onblur = save;
   input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } if (e.key === 'Escape') restore(); };
@@ -1231,7 +1218,7 @@ async function addMetricItem(target) {
     if (window._rtOverlayRender) window._rtOverlayRender();
     if (currentDetailId) populateResultTypeDropdown(currentDetailId);
   } else {
-    alert(d.error || 'Failed');
+    toast(d.error || 'Failed');
   }
 }
 

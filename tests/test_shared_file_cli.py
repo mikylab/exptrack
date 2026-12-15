@@ -25,8 +25,9 @@ def _run_writing(path: Path, content: bytes) -> Experiment:
 
 
 def _rm_args(exp_id: str, **kw) -> argparse.Namespace:
+    # These are about the permanent delete; `rm` alone moves to the Trash.
     base = dict(id=[exp_id], yes=True, keep_files=False, trash=False,
-                shared_files=None)
+                shared_files=None, permanent=True)
     base.update(kw)
     return argparse.Namespace(**base)
 

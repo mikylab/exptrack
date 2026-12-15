@@ -66,9 +66,27 @@ HTML_BODY = r"""</style>
             <input type="checkbox" id="settings-export-to-folder" onchange="setExportToFolder(this.checked)">
           </div>
           <div class="settings-row">
+            <label title="Sections in a run's Markdown / Text / HTML export and its Copy. The run's header (ID, status, script, command, git) is always included; JSON and CSV are always complete.">Include in run exports</label>
+          </div>
+          <div class="settings-checklist" id="settings-export-sections">
+            <label><input type="checkbox" data-section="notes" onchange="setExportSection(this)"> Notes</label>
+            <label><input type="checkbox" data-section="params" onchange="setExportSection(this)"> Parameters</label>
+            <label><input type="checkbox" data-section="variables" onchange="setExportSection(this)"> Variables</label>
+            <label><input type="checkbox" data-section="metrics" onchange="setExportSection(this)"> Metrics</label>
+            <label><input type="checkbox" data-section="artifacts" onchange="setExportSection(this)"> Artifacts</label>
+            <label title="Python version and platform"><input type="checkbox" data-section="environment" onchange="setExportSection(this)"> Environment</label>
+            <label title="The version of every package the run imported — often the longest section"><input type="checkbox" data-section="packages" onchange="setExportSection(this)"> Packages</label>
+            <label><input type="checkbox" data-section="timeline" onchange="setExportSection(this)"> Timeline</label>
+            <label><input type="checkbox" data-section="code" onchange="setExportSection(this)"> Code changes</label>
+          </div>
+          <div class="settings-row">
             <label title="In diffs, spotlight the exact word(s) that changed on an in-place edit (e.g. 0.7 → 0.5). Turn off for plain line-level add/remove.">Highlight word-level diff changes</label>
             <input type="checkbox" id="settings-word-diff" onchange="setWordDiff(this.checked)">
           </div>
+        </div>
+        <div class="settings-section">
+          <div class="settings-section-title">Run names</div>
+          <div id="settings-naming"><div class="naming-msg">Loading…</div></div>
         </div>
         <div class="settings-section">
           <div class="settings-section-title">Metrics</div>
@@ -113,6 +131,14 @@ HTML_BODY = r"""</style>
           </div>
         </div>
         <div class="settings-section">
+          <div class="settings-section-title">Tidy</div>
+          <div class="settings-help">What looks safe to clean up, and why. Runs you tagged, noted, put in a study or pinned, and each script's best runs, are never suggested. Moving to the Trash can be undone.</div>
+          <div class="settings-storage settings-tidy" id="settings-tidy"></div>
+          <div class="settings-actions">
+            <button onclick="loadTidy()" title="Look for crashed runs, identical reruns, old unmarked runs, old checkpoints and folders no run owns. Changes nothing.">&#x1F9F9; What can I tidy?</button>
+          </div>
+        </div>
+        <div class="settings-section">
           <div class="settings-section-title">Database</div>
           <div class="settings-storage" id="settings-storage"></div>
           <div class="settings-actions">
@@ -152,10 +178,9 @@ HTML_BODY = r"""</style>
         <div class="help-step-body">
           <strong>Log metrics from your script</strong>
           <p>expTrack captures parameters and artifacts, but you need to log metrics explicitly. Inside a script run with <code>exptrack run</code>:</p>
-          <div class="help-cmd">exp = globals().get("__exptrack__")
-if exp:
-    exp.log_metric("loss", 0.42, step=epoch)
-    exp.log_metrics({"loss": 0.42, "acc": 0.91}, step=epoch)</div>
+          <div class="help-cmd">import exptrack
+exptrack.log_metric("loss", 0.42, step=epoch)
+exptrack.log_metrics({"loss": 0.42, "acc": 0.91}, step=epoch)</div>
         </div>
       </div>
       <div class="help-step">
@@ -194,8 +219,12 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
         <p>Click any experiment in the sidebar or table to open its detail view. You'll see parameters, metrics, code changes, artifacts, and a reproducible command.</p>
       </div>
       <div class="help-howto-item">
-        <strong>Edit names, tags, or notes</strong>
-        <p>Double-click any name, tag, or note field to edit it inline. Press Enter to save, Escape to cancel. Tags support autocomplete from previously used values.</p>
+        <strong>Edit names, notes, and labels</strong>
+        <p>Double-click a name, stage, or note to edit it inline. Press Enter to save, Escape to cancel. Tags and studies are changed with the <strong>+</strong> beside a run's name, the <strong>Label&hellip;</strong> button, or the <strong>L</strong> key; the box suggests names you already use. To rename, reorder or remove tags and studies themselves, choose <strong>Edit labels</strong> at the bottom of the side panel.</p>
+      </div>
+      <div class="help-howto-item">
+        <strong>Filter and search</strong>
+        <p>The search box above the list is also its filter. Type <code>#</code> and part of a tag, or <code>study:</code> and part of a study, then pick one: it becomes a token in the box and the list keeps only those runs. Clicking a tag or study in the side panel or a run's row adds one too. <strong>&times;</strong> or Backspace takes a token off. Anything else you type searches names, settings, tags and notes. Each section of the side panel has its own sort: most runs, A&ndash;Z, recently used, or your own order.</p>
       </div>
       <div class="help-howto-item">
         <strong>Write up what a run showed</strong>
@@ -203,7 +232,11 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
       </div>
       <div class="help-howto-item">
         <strong>Compare experiments</strong>
-        <p>Click the <strong>&#x2194; Compare</strong> button in the toolbar, then <strong>Choose runs&hellip;</strong>. Any number of runs can be compared: you get what differs, a metric table, training curves and bar charts. Pick exactly two and it adds the panels that only make sense for a pair &mdash; the code diff between the attempts, a delta column, the notebook variable table, and an image overlay. <strong>&#9998; Write up</strong> records what the comparison showed in the notes of every run in it, with a link back.</p>
+        <p>Click <strong>&#x2194; Compare&hellip;</strong> beside the search box. With the list filtered or searched down to a few runs, it compares those; otherwise choose them with <strong>Choose runs&hellip;</strong>. Any number of runs can be compared: you get what differs, a metric table, training curves and bar charts. Pick exactly two and it adds the panels that only make sense for a pair &mdash; the code diff between the attempts, a delta column, the notebook variable table, and an image overlay. <strong>&#9998; Write up</strong> records what the comparison showed in the notes of every run in it, with a link back.</p>
+      </div>
+      <div class="help-howto-item">
+        <strong>Compare studies</strong>
+        <p>Tick two or more studies in the side panel, then <strong>Compare studies</strong>. Runs are matched into steps (train with train, test with test), one row per step, and each metric shows its change against the first study ticked. <strong>Copy</strong> and <strong>Export</strong> take the table with you.</p>
       </div>
       <div class="help-howto-item">
         <strong>Choose what "best" means</strong>
@@ -211,7 +244,7 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
       </div>
       <div class="help-howto-item">
         <strong>Bulk actions</strong>
-        <p>Use the checkboxes in the sidebar to select multiple experiments. A toolbar appears to tag, delete, or add them to a study.</p>
+        <p>Use the checkboxes in the sidebar to select multiple experiments. A toolbar appears to label, delete, or compare them.</p>
       </div>
       <div class="help-howto-item">
         <strong>Reproduce a run</strong>
@@ -234,9 +267,8 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
       <tr><td class="help-ref-key">&#9745; Todo</td><td>A simple task list saved to your project.</td></tr>
       <tr><td class="help-ref-key">&gt;_ Cmds</td><td>Saved commands. Use &gt;_ Save from any experiment's Reproduce section to add entries here.</td></tr>
       <tr><td class="help-ref-key">&#9881;</td><td>Settings: timezone, metric thinning, database maintenance.</td></tr>
-      <tr><td class="help-ref-key">&#x2699; Columns</td><td>Show, hide, or resize table columns.</td></tr>
-      <tr><td class="help-ref-key">&#x2699; Manage</td><td>Rename or delete tags and studies across all experiments.</td></tr>
-      <tr><td class="help-ref-key">&#x2795; New</td><td>Create an experiment manually (without running a script).</td></tr>
+      <tr><td class="help-ref-key">&#x22EF; Columns&hellip;</td><td>Beside the search box: show, hide, or resize table columns.</td></tr>
+      <tr><td class="help-ref-key">&#x22EF; Add a run by hand&hellip;</td><td>Create an experiment manually (without running a script).</td></tr>
     </table>
   </div>
 
@@ -246,8 +278,8 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
       <tr><td class="help-ref-key">Params</td><td>Hyperparameters captured from your script's arguments or notebook variables. Immutable after the run starts.</td></tr>
       <tr><td class="help-ref-key">Metrics</td><td>Numeric values you log explicitly (loss, accuracy, etc.). Tracked per step so they can be plotted over time.</td></tr>
       <tr><td class="help-ref-key">Artifacts</td><td>Output files: plots, models, CSVs. <code>plt.savefig()</code> calls are captured automatically.</td></tr>
-      <tr><td class="help-ref-key">Tags</td><td>Labels you attach to experiments: <code>baseline</code>, <code>v2</code>, <code>production</code>. Useful for filtering.</td></tr>
-      <tr><td class="help-ref-key">Studies</td><td>Groups of related experiments (e.g., pipeline steps or an ablation sweep). Different from tags.</td></tr>
+      <tr><td class="help-ref-key">Tags</td><td>Labels you attach to experiments: <code>baseline</code>, <code>v2</code>, <code>production</code>. The panel left of the run table lists them with counts: click tags to show runs with any of them, and use &#x22EF; on a row to rename, merge, pin or remove one.</td></tr>
+      <tr><td class="help-ref-key">Studies</td><td>Groups of related experiments (e.g., pipeline steps or an ablation sweep). Different from tags: pick one in the panel left of the run table to see only its runs.</td></tr>
       <tr><td class="help-ref-key">Stages</td><td>Numbered steps within a study, like <em>1: train</em>, <em>2: eval</em>, <em>3: analyze</em>.</td></tr>
     </table>
   </div>
@@ -310,9 +342,8 @@ exptrack ui --clear-token       # forget it; the next start makes a new one</div
         <div class="faq-q" onclick="this.parentElement.classList.toggle('open')">My metrics aren't appearing / charts are empty</div>
         <div class="faq-a">
           expTrack does not capture metrics automatically. You need to log them from your script:
-          <div class="help-cmd">exp = globals().get("__exptrack__")
-if exp:
-    exp.log_metric("loss", loss_value, step=epoch)</div>
+          <div class="help-cmd">import exptrack
+exptrack.log_metric("loss", loss_value, step=epoch)</div>
           For charts to render, include the <code>step</code> parameter. Without it, only the final value is stored. From the CLI:
           <div class="help-cmd">exptrack log-metric &lt;id&gt; loss 0.42 --step 10</div>
         </div>
@@ -343,9 +374,9 @@ exptrack run-finish $EXP_ID --metrics results.json</div>
       <div class="faq-item">
         <div class="faq-q" onclick="this.parentElement.classList.toggle('open')">Can I edit or delete an experiment after it's done?</div>
         <div class="faq-a">
-          <strong>Editable:</strong> name, tags, notes, artifacts, and metrics. Double-click in the dashboard or use the CLI (<code>exptrack tag</code>, <code>exptrack note</code>, <code>exptrack log-metric</code>).<br>
+          <strong>Editable:</strong> name, tags, notes, artifacts, and metrics. Double-click a name or note in the dashboard, use the <strong>+</strong> beside a run's name for tags and studies, or use the CLI (<code>exptrack tag</code>, <code>exptrack note</code>, <code>exptrack log-metric</code>).<br>
           <strong>Immutable:</strong> parameters and git state, since those represent what was actually run.<br>
-          <strong>Delete:</strong> <code>exptrack rm &lt;id&gt;</code> or select experiments in the sidebar and use bulk delete.
+          <strong>Delete:</strong> <code>exptrack rm &lt;id&gt;</code> moves a run to the Trash (<code>--permanent</code> deletes it for good), or select experiments in the sidebar and use bulk delete. <code>exptrack tidy</code> shows what looks safe to clean up.
         </div>
       </div>
       <div class="faq-item">
@@ -364,7 +395,7 @@ TRAIN_ID=$EXP_ID; python train.py; exptrack run-finish $TRAIN_ID
 
 eval $(exptrack run-start --script eval --study my-run --stage 2 --stage-name eval)
 EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
-          Filter by study in the sidebar or with <code>exptrack ls --study my-run</code>.
+          Pick the study in the panel left of the run table, or use <code>exptrack ls --study my-run</code>.
         </div>
       </div>
     </div>
@@ -409,15 +440,54 @@ EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
     <!-- Welcome state: shown when no experiment selected -->
     <div id="welcome-state">
       <div class="stats" id="stats"></div>
-      <div class="table-toolbar">
-        <input type="text" id="main-search" class="main-search-input" placeholder="Search name, params, tags, notes…" oninput="onMainSearch(this.value)">
-        <div class="toolbar-btn-group">
-          <button class="toolbar-btn compare-main-btn" onclick="showCompareView()" title="Compare two experiments">&#x2194; Compare</button>
-          <button class="toolbar-btn" onclick="toggleManageDrawer()" title="Manage tags &amp; studies">&#x2699; Manage</button>
-          <button class="toolbar-btn" onclick="openNewExpModal()" title="Add manual experiment">&#x2795; New</button>
+      <!-- The search box is the filter: the study and tags filtering the list
+           are tokens in it (js/list_filter.js). It spans the list, so it stays
+           when the labels panel is folded. -->
+      <div class="filter-row">
+        <div class="filter-field" onclick="if(event.target===this)document.getElementById('main-search').focus()">
+          <span class="ff-icon" aria-hidden="true">&#x2315;</span>
+          <span id="filter-tokens" class="ff-tokens"></span>
+          <input type="text" id="main-search" class="ff-input" autocomplete="off" spellcheck="false"
+                 placeholder="Search runs, or type # for a tag, study: for a study"
+                 aria-label="Search and filter runs" aria-controls="filter-suggest" aria-autocomplete="list"
+                 oninput="onFilterInput(this)" onkeydown="onFilterKeydown(event)" onblur="closeFilterSuggest()">
+          <div id="filter-suggest" class="ff-suggest" role="listbox" aria-label="Matching tags and studies" hidden></div>
         </div>
-        <div class="tag-filter-bar" id="filter-bar"></div>
+      <!-- What to do with the runs the filter leaves: beside the filter. -->
+      <span class="list-actions">
+        <button class="list-act" id="analyze-btn" onclick="openParamMatrix()"
+                title="Read the runs currently listed as a parameter search: what varied, what was tried, what won">&#x25A6; Analyze</button>
+        <button class="list-act" id="compare-btn" onclick="compareFromList()"
+                title="Compare the runs listed, or pick runs to compare">&#x2194; Compare&hellip;</button>
+        <span class="list-more" id="list-more">
+          <button class="list-act" id="list-more-btn" onclick="toggleListMenu(this)" aria-haspopup="menu"
+                  aria-expanded="false" aria-label="More list actions" title="More">&#x22EF;</button>
+          <div id="list-more-menu" class="list-more-menu" role="menu" hidden onkeydown="listMenuKey(event)">
+            <button role="menuitem" onclick="closeListMenu();toggleColumnSettings()">Columns&hellip;</button>
+            <button role="menuitem" onclick="closeListMenu();openNewExpModal()">Add a run by hand&hellip;</button>
+          </div>
+          <div class="col-settings-panel" id="col-settings-panel"></div>
+        </span>
+      </span>
       </div>
+      <!-- The label library sits left of everything that is about the list
+           (grouping, ranges, the table), so the table keeps the full height. -->
+      <div class="list-layout">
+      <aside id="label-panel" class="label-panel" aria-label="Studies and tags">
+        <button class="lp-strip" onclick="toggleLabelPanel()" title="Show studies and tags">
+          <span class="lp-strip-icon">&#8250;</span>
+          <span class="lp-strip-label">Labels</span>
+          <span id="label-panel-strip-note" class="lp-strip-note"></span>
+        </button>
+        <div class="lp-inner">
+          <div class="lp-head">
+            <button class="lp-collapse" onclick="toggleLabelPanel()" title="Hide studies and tags">&#8249;</button>
+          </div>
+          <div id="label-panel-body" class="lp-body"></div>
+        </div>
+      </aside>
+      <div class="list-main">
+      <div id="study-header" class="study-header" style="display:none"></div>
       <div class="group-bar" id="group-bar">
         <!-- Each label stays glued to its own control (.gb-group is nowrap), so a
              narrow window wraps between groups instead of orphaning a label from
@@ -438,8 +508,10 @@ EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
           <span class="gb-label">Show:</span>
           <button data-range="" onclick="setDateRange('')" class="active">All time</button>
           <button data-range="today" onclick="setDateRange('today')">Today</button>
+          <button data-range="yesterday" onclick="setDateRange('yesterday')">Yesterday</button>
           <button data-range="7d" onclick="setDateRange('7d')">7d</button>
           <button data-range="30d" onclick="setDateRange('30d')">30d</button>
+          <button data-range="custom" onclick="openCustomRange(this)" title="Pick the days to show">Custom…</button>
         </span>
         <span class="gb-sep highlight-toggle">
           <label><input type="checkbox" id="auto-named-toggle" onchange="setAutoNamedOnly(this.checked)"> Needs naming <span class="auto-named-count" id="auto-named-count"></span></label>
@@ -453,16 +525,14 @@ EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
           <span class="gb-label">Sort by metric:</span>
           <select id="metric-sort-select" class="select-sm" onchange="setMetricSort(this.value)" title="Sort the table by a metric value"><option value="">—</option></select>
         </span>
-        <span class="gb-group gb-sep">
-          <button class="btn-sm" id="analyze-btn" onclick="openParamMatrix()"
-                  title="Read the runs currently listed as a parameter search: what varied, what was tried, what won">&#x25A6; Analyze</button>
-        </span>
         <span class="highlight-legend" id="highlight-legend"></span>
       </div>
       <div id="trunc-notice" class="trunc-notice" style="display:none"></div>
+      <div id="pm-banner" class="pm-banner" role="status" style="display:none"></div>
       <div id="table-actions-bar" class="table-actions-bar" style="display:none"></div>
-      <div class="col-settings-bar"><button class="col-settings-btn" onclick="toggleColumnSettings()" title="Show/hide columns">&#x2699; Columns</button><div class="col-settings-panel" id="col-settings-panel"></div></div>
       <div class="table-scroll-wrap"><table id="exp-table"><thead id="exp-thead"></thead><tbody id="exp-body"></tbody></table></div>
+      </div>
+      </div>
     </div>
 
     <!-- Detail state: shown when an experiment is selected -->
@@ -472,6 +542,9 @@ EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
 
     <!-- Parameter matrix (analysis over the filtered run set) -->
     <div id="matrix-view" style="display:none"></div>
+
+    <!-- Compare studies (js/study_compare.js) -->
+    <div id="study-compare-view" style="display:none"></div>
 
     <!-- Trash view (soft-deleted experiments) -->
     <div id="trash-view" style="display:none"></div>
@@ -616,15 +689,6 @@ EVAL_ID=$EXP_ID; python eval.py; exptrack run-finish $EVAL_ID</div>
       <div class="cmd-list" id="cmd-list"></div>
     </div>
   </div>
-</div>
-
-<div class="manage-drawer-overlay" id="manage-overlay" onclick="closeManageDrawer()"></div>
-<div class="manage-drawer" id="manage-drawer">
-  <div class="manage-drawer-header">
-    <h3>Manage Tags &amp; Studies</h3>
-    <button class="manage-drawer-close" onclick="closeManageDrawer()">&times;</button>
-  </div>
-  <div class="manage-drawer-body" id="manage-drawer-body"></div>
 </div>
 
 <script>

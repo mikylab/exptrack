@@ -101,6 +101,8 @@ exptrack stores config in `.exptrack/config.json`. Safe to commit — no secrets
                            // `exptrack run` reads the numbers in these files as metrics
                            // at finish (written during the run; nested dicts -> a/b);
                            // never a key the script logged itself. [] turns it off
+    "stdout_metrics": true, // `exptrack run` reads `loss=0.08` / `val_acc: 0.96` lines
+                           // the script printed as metrics when it ends
     "notebook_new_run_on_hp_change": true,
                            // a notebook hyperparameter changed after the run logged
                            // results finishes that run and starts a new one, instead
@@ -110,12 +112,21 @@ exptrack stores config in `.exptrack/config.json`. Safe to commit — no secrets
   },
 
   // --- Run naming ---
-  // Controls the auto-generated run name: {script}__{params}__{uid}
-  // (a long multi-word key is shortened to its initials: batch_size -> bs)
+  // Controls the auto-generated run name, e.g. 12.10.26_train_lam0.1_new_one12_a3f2:
+  // date, script, the settings that changed since the script's previous run
+  // (or the ones you chose), and the start of the run id. A path setting shows
+  // one folder (experiments/new_one12/models -> new_one12); a long multi-word
+  // key is shortened to its initials (batch_size -> bs).
   "naming": {
-    "max_param_keys": 4,          // max params included in name
+    "max_param_keys": 4,          // settings used when nothing changed since the last run
     "key_max_len":    8,          // param key length limit in name
-    "date_style":     "none"      // "none", "readable" (Jul28_ prefix) or "numeric" (legacy MMDD)
+    "date_style":     "mdy",      // "mdy" (12.10.26), "readable" (Dec10), "numeric" (1210) or "none"
+    "pattern":        "{date}_{script}_{params}_{id}",  // {id} is always kept
+    "max_len":        40,         // whole settings are dropped from the end to fit
+    "keys_by_script": {},         // {"train.py": ["lambda", "data_dir"]} — or `exptrack name-keys`
+    "generic_dirs":   ["models", "model", "logs", "log", "checkpoints", "ckpt",
+                       "data", "output", "outputs", "results", "runs"]
+                                  // folder names a path setting skips
   },
 
   // --- Plugins ---
@@ -126,6 +137,22 @@ exptrack stores config in `.exptrack/config.json`. Safe to commit — no secrets
 ```
 
 All values are optional — exptrack uses sensible defaults. You only need to add the keys you want to change.
+
+## Tidy (`tidy`)
+
+Settings for `exptrack tidy` and the dashboard's Tidy panel. Leave the key out
+for the defaults; an unusable value falls back to its default.
+
+```jsonc
+"tidy": {
+  "stale_days":     60,   // an unmarked run older than this is suggested
+  "trash_days":     30,   // --empty-trash deletes only what is older than this
+  "duplicate_days": 14,   // an identical rerun older than this is suggested
+  "crash_seconds":  60,   // a failure shorter than this is a quick crash
+  "keep_best":       3,   // each script's best N runs are never suggested
+  "nudge":        true    // at most weekly reminder after `exptrack run` / `ls`
+}
+```
 
 ## Metric thinning (`metric_keep_every`)
 

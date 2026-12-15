@@ -111,3 +111,16 @@ def test_notebook_logging_prints_on_an_ansi_console(tmp_project):
     assert "UnicodeEncodeError" not in r.stderr, r.stderr[-400:]
     assert r.returncode == 0, r.stderr[-400:]
     assert "logged acc -> " in r.stdout
+
+
+def test_spell_for_ascii_on_a_legacy_pipe():
+    """A piped cp1252 stream gets ASCII separators: cp1252 can encode `·`, so
+    the error handler never fired and a UTF-8 reader showed `�`."""
+    import io
+
+    from exptrack._console import spell_for
+
+    pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    assert spell_for("lr 0.1→0.2 · bs 3→4 — x", pipe) == "lr 0.1->0.2 . bs 3->4 - x"
+    utf8 = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    assert spell_for("a · b", utf8) == "a · b"

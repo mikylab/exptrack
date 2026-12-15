@@ -134,6 +134,26 @@ def test_project_root_detection(tmp_path, monkeypatch):
     cfg._cache = None
 
 
+def test_project_root_ignores_user_dir_at_home(tmp_path, monkeypatch):
+    """~/.exptrack is the user-global dir, not a project marker."""
+    home = tmp_path / "home"
+    (home / ".exptrack").mkdir(parents=True)
+    sub = home / "Desktop" / "notes"
+    sub.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.chdir(sub)
+
+    from exptrack import config as cfg
+    cfg._root_cache = None
+    try:
+        # Not `== sub`: tmp_path may sit under the real home, whose own
+        # ~/.exptrack is above the fake one.
+        assert cfg.project_root() != home
+    finally:
+        cfg._root_cache = None
+
+
 def test_reload_clears_cache(tmp_project):
     """reload() forces re-reading config from disk."""
     from exptrack import config as cfg

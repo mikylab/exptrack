@@ -28,7 +28,9 @@ def _metric_keys(exp_id):
 def test_the_generated_name_ends_with_the_run_id(tmp_project):
     from exptrack.core import Experiment
     exp = Experiment(script="train.py", params={"lr": 0.1})
-    assert exp.name.endswith("__" + exp.id[:8])
+    # The suffix is a prefix of the id `exptrack show` takes (4 characters,
+    # longer only when that name is already in use).
+    assert exp.name.endswith("_" + exp.id[:4])
     exp.finish()
 
 
@@ -38,7 +40,7 @@ def test_a_rename_keeps_the_suffix(tmp_project, capsys):
     before = exp.name
     exp.log_params({"epochs": 3})
     exp.refresh_auto_name()
-    assert exp.name != before and exp.name.endswith("__" + exp.id[:8])
+    assert exp.name != before and exp.name.endswith("_" + exp.id[:4])
     exp.refresh_auto_name()          # nothing new: no second rename printed
     assert capsys.readouterr().err.count("-> ") == 1
     exp.finish()

@@ -192,6 +192,19 @@ def run_primary_metrics(conn, exp_ids: list[str]) -> dict[str, dict]:
 # ── Resolution ────────────────────────────────────────────────────────────────
 
 
+_EVAL_PART_RE = re.compile(r"(?:^|[/_\-\s.])(val|valid|validation|test|eval|dev|holdout)(?:$|[/_\-\s.])",
+                           re.IGNORECASE)
+
+
+# How the configured result types are usually spelled in a metric's name.
+_RESULT_ABBREV = {"accuracy": "acc", "auroc": "auc", "perplexity": "ppl"}
+
+
+def _is_eval_key(key: str) -> bool:
+    """A metric measured on held-out data (`val_acc`, `test/f1`, `eval-loss`)."""
+    return bool(_EVAL_PART_RE.search(key))
+
+
 def _heuristic_key(metric_keys: Iterable[str], conf: dict | None = None) -> str:
     """Guess a metric from the ones this run actually logged.
 
@@ -201,6 +214,10 @@ def _heuristic_key(metric_keys: Iterable[str], conf: dict | None = None) -> str:
     distinction wanted here. Falls back to the first key in sorted order, so
     the guess is at least stable between requests rather than depending on
     whichever row SQLite emitted first.
+
+    A held-out split is tried before the rest: in plain sorted order
+    `train_loss` beat `val_acc`, so a run was ranked by how well it fit its
+    training data — the one number nobody chooses a model by.
     """
     keys = [k for k in metric_keys if k]
     if not keys:
@@ -209,13 +226,15 @@ def _heuristic_key(metric_keys: Iterable[str], conf: dict | None = None) -> str:
     result_types = conf.get("result_types")
     if isinstance(result_types, list):
         wanted = {str(t).lower() for t in result_types if t}
-        for k in sorted(keys):
+        wanted |= {a for t, a in _RESULT_ABBREV.items() if t in wanted}
+        for k in sorted(keys, key=lambda k: (not _is_eval_key(k), k)):
             base = k.rsplit("/", 1)[-1].lower()
             if base in wanted:
                 return k
             if any(part in wanted for part in re.split(r"[\s\-_]+", base)):
                 return k
-    return sorted(keys)[0]
+    held_out = sorted(k for k in keys if _is_eval_key(k))
+    return held_out[0] if held_out else sorted(keys)[0]
 
 
 def resolve_spec(conn, exp_id: str, studies: Iterable[str] | None = None,
@@ -511,6 +530,23 @@ def set_study_primary_metric(study: str, key: str, goal: str = "") -> dict:
     config.save(conf)
     config.reload()
     return {"ok": True, "study": study, "primary_metric": spec}
+
+
+def move_study_primary_metric(source: str, target: str) -> str:
+    """Carry *source*'s override to *target* when the study is renamed or merged.
+
+    Returns ``"moved"``, ``"kept_target"`` (both had one: the target's stays,
+    the source's goes, and the caller says so) or ``""`` (nothing set). Goes
+    through ``set_study_primary_metric`` so the copy-before-write rule holds.
+    """
+    spec = study_primary_metric(source)
+    if not spec or not target or source == target:
+        return ""
+    kept = study_primary_metric(target) is not None
+    if not kept:
+        set_study_primary_metric(target, spec["key"], spec["goal"])
+    set_study_primary_metric(source, "")
+    return "kept_target" if kept else "moved"
 
 
 LEVELS = ("project", "study", "run")

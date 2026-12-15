@@ -173,6 +173,28 @@ def test_rm_trash_is_recoverable(tmp_project):
     assert row["deleted_at"] is None
 
 
+def test_rm_goes_to_the_trash_unless_asked_for_permanent(tmp_project):
+    """`rm` deleted for good unless told `--trash`, so the quickest command to
+    type was the one with no undo. The dashboard has always defaulted to the
+    Trash."""
+    from exptrack.cli.main import _build_parser
+    from exptrack.cli.mutate_cmds import cmd_rm
+    from exptrack.core import Experiment, get_db
+
+    a = Experiment(script="a.py"); a.finish()
+    b = Experiment(script="b.py"); b.finish()
+    p = _build_parser()
+    _capture(cmd_rm, p.parse_args(["rm", a.id, "--yes"]))
+    _capture(cmd_rm, p.parse_args(["rm", b.id, "--yes", "--permanent"]))
+    conn = get_db()
+    row = conn.execute("SELECT deleted_at FROM experiments WHERE id=?", (a.id,)).fetchone()
+    assert row is not None and row["deleted_at"]
+    assert conn.execute("SELECT 1 FROM experiments WHERE id=?", (b.id,)).fetchone() is None
+    # Again on the trashed run: nothing to move, and it says so.
+    _, err = _capture(cmd_rm, p.parse_args(["rm", a.id, "--yes"]))
+    assert "already in the Trash" in err and "Moved" not in err
+
+
 # ── backup / restore ─────────────────────────────────────────────────────────
 
 def test_backup_failure_exits_non_zero(tmp_project):

@@ -11,9 +11,12 @@ Routes take a sqlite3 connection as the first arg, so they're called directly.
 """
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from exptrack.core import Experiment, get_db
+from exptrack.core.db import trash_experiment
 from exptrack.dashboard.routes import write_routes as wr
 
 
@@ -515,3 +518,225 @@ def test_bulk_finish_records_the_shared_duration_rule(tmp_project):
                        (e.id,)).fetchone()
     assert row["status"] == "done"
     assert row["duration_s"] is not None and row["duration_s"] >= 0
+
+
+# ── run names (Settings → Run names) ─────────────────────────────────────────
+
+def _naming_runs():
+    a = Experiment(script="train.py", params={"lam": 0.1, "data_dir": "/d/siteA"})
+    a.finish()
+    b = Experiment(script="train.py", params={"lam": 0.5, "data_dir": "/d/siteA"})
+    b.finish()
+    return a, b
+
+
+def test_get_naming_lists_scripts_with_keys_and_example(tmp_project):
+    from exptrack.dashboard.routes.read_routes import api_get_naming
+    _naming_runs()
+    res = api_get_naming(get_db())
+    assert res["naming"]["max_len"] == 40
+    (script,) = res["scripts"]
+    assert script["script"] == "train.py"
+    assert script["keys"] == []
+    assert set(script["param_keys"]) == {"lam", "data_dir"}
+    assert "_lam0.5_" in script["example"]
+
+
+def test_set_naming_settings_validates(tmp_project):
+    from exptrack import config as cfg
+    assert "error" in wr.api_set_naming_settings({"max_len": 5})
+    assert "error" in wr.api_set_naming_settings({"date_style": "x"})
+    assert "error" in wr.api_set_naming_settings({"pattern": "{date}_{id}"})
+    assert "error" in wr.api_set_naming_settings({"generic_dirs": ["ok", "a/b"]})
+    res = wr.api_set_naming_settings({"max_len": 60, "date_style": "readable",
+                                      "generic_dirs": ["models", "weights"]})
+    assert res["ok"] is True
+    cfg.reload()
+    n = cfg.load()["naming"]
+    assert (n["max_len"], n["date_style"], n["generic_dirs"]) == (60, "readable", ["models", "weights"])
+
+
+def test_set_script_name_keys_route(tmp_project):
+    from exptrack import config as cfg
+    _naming_runs()
+    res = wr.api_set_script_name_keys(get_db(), {"script": "train.py", "keys": ["data_dir", "lam"]})
+    assert res["ok"] is True
+    assert res["scripts"][0]["keys"] == ["data_dir", "lam"]
+    cfg.reload()
+    assert cfg.load()["naming"]["keys_by_script"] == {"train.py": ["data_dir", "lam"]}
+    assert "error" in wr.api_set_script_name_keys(get_db(), {"script": "", "keys": ["x"]})
+
+
+def test_naming_preview_does_not_save(tmp_project):
+    from exptrack import config as cfg
+    _naming_runs()
+    before = cfg.config_path().read_text(encoding="utf-8")
+    res = wr.api_naming_preview(get_db(), {"script": "train.py", "keys": ["data_dir"],
+                                           "naming": {"date_style": "none"}})
+    assert res["example"].startswith("train_siteA_")
+    assert cfg.config_path().read_text(encoding="utf-8") == before
+    # the override did not leak into the next real name
+    assert not wr.api_naming_preview(get_db(), {"script": "train.py"})["example"].startswith("train_")
+
+
+def test_bulk_tag_tags_each_run_once(exp):
+    conn = get_db()
+    res = wr.api_bulk_add_tag(conn, {"tag": "baseline", "ids": [exp.id]})
+    assert res["ok"] is True and res["added"] == 1 and res["already"] == 0
+    again = wr.api_bulk_add_tag(conn, {"tag": "baseline", "ids": [exp.id, "nope"]})
+    assert again["added"] == 0 and again["already"] == 1
+    row = conn.execute("SELECT tags FROM experiments WHERE id=?", (exp.id,)).fetchone()
+    assert '"baseline"' in row["tags"] and row["tags"].count("baseline") == 1
+
+
+def test_bulk_tag_needs_a_tag_and_ids(db_conn):
+    assert "empty tag" in wr.api_bulk_add_tag(db_conn, {"ids": ["x"]})["error"]
+    assert "no ids" in wr.api_bulk_add_tag(db_conn, {"tag": "t"})["error"]
+
+
+# ── labels: bulk remove and merge ────────────────────────────────────────────
+
+def _tags(conn, exp_id):
+    return json.loads(conn.execute(
+        "SELECT tags FROM experiments WHERE id=?", (exp_id,)).fetchone()[0])
+
+
+def test_bulk_remove_label_counts_absent(exp, tmp_project):
+    other = Experiment(script="train.py", params={"lr": 0.1})
+    other.finish()  # finishing closes the thread's connection
+    conn = get_db()
+    wr.api_bulk_add_tag(conn, {"tag": "train", "ids": [exp.id]})
+    res = wr.api_bulk_remove_label(
+        conn, {"kind": "tag", "name": "train", "ids": [exp.id, other.id]})
+    assert (res["ok"], res["removed"], res["absent"]) == (True, 1, 1)
+    assert _tags(conn, exp.id) == []
+
+
+def test_merge_label_dedupes_and_keeps_order(exp):
+    conn = get_db()
+    for t in ("final", "x", "Final"):
+        wr.api_add_tag(conn, exp.id, {"tag": t})
+    res = wr.api_merge_label(conn, {"kind": "tag", "source": "Final", "target": "final"})
+    assert res["runs"] == 1
+    assert _tags(conn, exp.id) == ["final", "x"]
+
+
+def test_merge_label_renames_in_place(exp):
+    conn = get_db()
+    for t in ("a", "old", "b"):
+        wr.api_add_tag(conn, exp.id, {"tag": t})
+    wr.api_merge_label(conn, {"kind": "tag", "source": "old", "target": "new"})
+    assert _tags(conn, exp.id) == ["a", "new", "b"]
+
+
+def test_merge_label_study_and_non_ascii(exp):
+    conn = get_db()
+    wr.api_add_study(conn, exp.id, {"study": "café"})
+    res = wr.api_merge_label(conn, {"kind": "study", "source": "café", "target": "cafe"})
+    assert res["ok"] and res["runs"] == 1
+    studies = json.loads(conn.execute(
+        "SELECT studies FROM experiments WHERE id=?", (exp.id,)).fetchone()[0])
+    assert studies == ["cafe"]
+
+
+def test_merge_label_counts_trashed_separately(exp):
+    conn = get_db()
+    wr.api_add_tag(conn, exp.id, {"tag": "old"})
+    assert trash_experiment(conn, exp.id)
+    conn.commit()
+    res = wr.api_merge_label(conn, {"kind": "tag", "source": "old", "target": "new"})
+    assert (res["runs"], res["trashed"]) == (0, 1)
+    assert _tags(conn, exp.id) == ["new"]
+
+
+def test_label_routes_validate(db_conn):
+    assert "kind must be" in wr.api_merge_label(
+        db_conn, {"kind": "x", "source": "a", "target": "b"})["error"]
+    assert "same" in wr.api_merge_label(
+        db_conn, {"kind": "tag", "source": "a", "target": "a"})["error"]
+    assert "no ids" in wr.api_bulk_remove_label(
+        db_conn, {"kind": "tag", "name": "a"})["error"]
+    assert "empty name" in wr.api_bulk_remove_label(
+        db_conn, {"kind": "tag", "name": "", "ids": ["x"]})["error"]
+    assert "empty name" in wr.api_merge_label(
+        db_conn, {"kind": "tag", "source": "", "target": "b"})["error"]
+
+
+# ── a study rename/merge carries its config ──────────────────────────────────
+
+def test_study_rename_moves_primary_metric_and_reference(exp):
+    from exptrack import config as cfg
+    from exptrack.core import primary_metric as pm
+    from exptrack.core import reference
+    conn = get_db()
+    wr.api_add_study(conn, exp.id, {"study": "old"})
+    pm.set_study_primary_metric("old", "val_acc", "max")
+    assert reference.set_reference(conn, exp.id, study="old")["ok"]
+    res = wr.api_merge_label(conn, {"kind": "study", "source": "old", "target": "new"})
+    assert res["ok"] and res["config_kept_target"] == []
+    cfg.reload()
+    conf = cfg.load()
+    assert pm.study_primary_metric("new", conf) == {"key": "val_acc", "goal": "max"}
+    assert pm.study_primary_metric("old", conf) is None
+    assert conf["reference_run_by_study"] == {"new": exp.id}
+
+
+def test_study_merge_keeps_the_targets_config_and_says_so(exp):
+    from exptrack import config as cfg
+    from exptrack.core import primary_metric as pm
+    from exptrack.core import reference
+    other = Experiment(script="train.py", params={"lr": 0.1})
+    other.finish()
+    conn = get_db()
+    wr.api_add_study(conn, exp.id, {"study": "a"})
+    wr.api_add_study(conn, other.id, {"study": "b"})
+    pm.set_study_primary_metric("a", "loss", "min")
+    pm.set_study_primary_metric("b", "val_acc", "max")
+    reference.set_reference(conn, exp.id, study="a")
+    reference.set_reference(conn, other.id, study="b")
+    res = wr.api_merge_label(conn, {"kind": "study", "source": "a", "target": "b"})
+    assert res["ok"] and sorted(res["config_kept_target"]) == ["primary_metric", "reference_run"]
+    cfg.reload()
+    conf = cfg.load()
+    assert pm.study_primary_metric("b", conf) == {"key": "val_acc", "goal": "max"}
+    assert pm.study_primary_metric("a", conf) is None
+    assert conf["reference_run_by_study"] == {"b": other.id}
+
+
+def test_study_merge_moves_a_stale_reference_too(exp):
+    """A reference to a run since trashed is still the user's setting: it
+    moves with the study rather than being refused by set_reference."""
+    from exptrack import config as cfg
+    from exptrack.core import reference
+    conn = get_db()
+    wr.api_add_study(conn, exp.id, {"study": "old"})
+    reference.set_reference(conn, exp.id, study="old")
+    assert trash_experiment(conn, exp.id)
+    conn.commit()
+    wr.api_merge_label(conn, {"kind": "study", "source": "old", "target": "new"})
+    cfg.reload()
+    assert cfg.load()["reference_run_by_study"] == {"new": exp.id}
+
+
+def test_tag_merge_has_no_study_config_to_move(exp):
+    conn = get_db()
+    wr.api_add_tag(conn, exp.id, {"tag": "old"})
+    res = wr.api_merge_label(conn, {"kind": "tag", "source": "old", "target": "new"})
+    assert "config_kept_target" not in res
+
+
+# ── remove a label everywhere: live and trashed counted apart ────────────────
+
+def test_remove_label_everywhere_counts_live_and_trashed(exp):
+    other = Experiment(script="train.py", params={"lr": 0.1})
+    other.finish()
+    conn = get_db()
+    for eid in (exp.id, other.id):
+        wr.api_add_tag(conn, eid, {"tag": "t"})
+        wr.api_add_study(conn, eid, {"study": "s"})
+    assert trash_experiment(conn, other.id)
+    conn.commit()
+    tag = wr.api_delete_tag_global(conn, {"tag": "t"})
+    study = wr.api_delete_study(conn, {"name": "s"})
+    for res in (tag, study):
+        assert (res["runs"], res["trashed"], res["deleted_from"]) == (1, 1, 2)

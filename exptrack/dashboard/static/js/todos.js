@@ -134,7 +134,7 @@ function renderFilterChips(containerId, values, activeFilter, setterName) {
 // ── Toolbox autocomplete (reuses dashboard's .tag-autocomplete CSS) ───────────
 
 // Builds an autocomplete input that works locally — no API calls, just callbacks.
-// Returns { wrapper, input } using the same CSS classes as createItemInput().
+// Returns { wrapper, input } using the same CSS classes as the toolbox's other item inputs.
 function _createAutocomplete(getKnown, opts) {
   const prefix = opts.prefix || '';
   const wrapper = document.createElement('div');
@@ -219,9 +219,15 @@ function setupToolboxMeta(prefix) {
   const container = document.getElementById(prefix + '-meta-row');
   if (!container || container.dataset.init) return;
   container.dataset.init = '1';
+  _buildToolboxMeta(container, prefix, [], '');
+}
 
-  let tags = [];
-  let study = '';
+// Tag chips + study chip, each with autocomplete, appended to `container`;
+// the state is exposed as _toolboxMeta[key]. Shared by the add forms
+// (setupToolboxMeta) and the command edit form.
+function _buildToolboxMeta(container, key, initTags, initStudy) {
+  let tags = [...initTags];
+  let study = initStudy;
 
   // Tag chips area
   const tagArea = document.createElement('div');
@@ -263,7 +269,7 @@ function setupToolboxMeta(prefix) {
   function renderStudy() {
     if (study) {
       studyLabel.innerHTML = '<span class="toolbox-study toolbox-chip">' + esc(study) +
-        '<span class="toolbox-chip-x" id="' + prefix + '-study-clear">&times;</span></span>';
+        '<span class="toolbox-chip-x">&times;</span></span>';
       studyLabel.querySelector('.toolbox-chip-x').onmousedown = (ev) => {
         ev.preventDefault(); study = ''; renderStudy();
       };
@@ -284,7 +290,10 @@ function setupToolboxMeta(prefix) {
   });
   container.appendChild(studyAc.wrapper);
 
-  _toolboxMeta[prefix] = {
+  renderChips();
+  renderStudy();
+
+  _toolboxMeta[key] = {
     getTags: () => [...tags],
     getStudy: () => study,
     clear: () => { tags = []; study = ''; renderChips(); renderStudy(); }

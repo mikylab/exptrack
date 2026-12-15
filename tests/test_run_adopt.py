@@ -196,3 +196,70 @@ def test_wrapper_holding_artifacts_is_not_trashed(tmp_path):
     assert r.returncode == 0, r.stderr
     trashed = [e for e in _experiments(tmp_path) if e["trashed"]]
     assert trashed == [], r.stderr
+
+
+def test_top_level_log_metric_under_exptrack_run(tmp_path):
+    """`import exptrack; exptrack.log_metric(...)` logs to the wrapper's run —
+    it used to take `globals().get("__exptrack__")`."""
+    _make_project(tmp_path)
+    (tmp_path / "plain.py").write_text(
+        "import exptrack\n"
+        "exptrack.log_metric('acc', 0.9, step=1)\n"
+        "exptrack.log_metrics({'acc': 0.95, 'loss': 0.1}, step=2)\n"
+    )
+    r = _run(tmp_path, "plain.py")
+    assert r.returncode == 0, r.stderr
+    exps = _experiments(tmp_path)
+    assert len(exps) == 1 and exps[0]["metrics"] == 3
+
+
+def test_top_level_log_metric_follows_the_newest_run(tmp_path):
+    """A sweep inside a wrapped script logs to the run of its iteration."""
+    _make_project(tmp_path)
+    (tmp_path / "sweep.py").write_text(
+        "import exptrack\n"
+        "from exptrack.core import Experiment\n"
+        "for lr in (0.1, 0.2):\n"
+        "    with Experiment(params={'lr': lr}):\n"
+        "        exptrack.log_metric('acc', lr)\n"
+    )
+    r = _run(tmp_path, "sweep.py")
+    assert r.returncode == 0, r.stderr
+    own = [e for e in _experiments(tmp_path) if e["metrics"]]
+    assert len(own) == 2 and all(e["metrics"] == 1 for e in own)
+
+
+def test_top_level_log_metric_without_a_run_warns(tmp_path):
+    env = {**os.environ}
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run(
+        [sys.executable, "-c", "import exptrack; print(exptrack.log_metric('a', 1))"],
+        cwd=str(tmp_path), capture_output=True, text=True, env=env)
+    assert r.returncode == 0
+    assert r.stdout.strip() == "None"
+    assert "no run is active" in r.stderr
+
+
+def test_no_run_warning_is_printed_once(tmp_path):
+    env = {**os.environ}
+    env["PYTHONPATH"] = str(REPO_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    r = subprocess.run(
+        [sys.executable, "-c", "import exptrack\nfor i in range(50): exptrack.log_metric('a', i)"],
+        cwd=str(tmp_path), capture_output=True, text=True, env=env)
+    assert r.returncode == 0
+    assert r.stderr.count("no run is active") == 1
+
+
+def test_current_run_is_the_one_made_live_last(tmp_project):
+    """A resumed run keeps its old created_at; it still becomes the current run."""
+    from exptrack.core import Experiment
+    from exptrack.core.experiment import current_run
+    old = Experiment(script="a.py")
+    old.finish()
+    newer = Experiment(script="b.py")
+    resumed = Experiment.resume(old.id)
+    try:
+        assert current_run() is resumed
+    finally:
+        resumed.finish()
+        newer.finish()

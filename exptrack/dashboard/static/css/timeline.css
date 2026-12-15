@@ -13,8 +13,6 @@
   .tl-body { flex: 1; }
   .tl-code-preview { color: var(--muted); font-size: 12px; margin-top: 2px; white-space: pre-wrap; }
   .tl-diff { margin-top: 4px; font-size: 12px; }
-  .tl-diff .diff-add { color: var(--green); }
-  .tl-diff .diff-del { color: var(--red); }
   .tl-diff-summary { color: var(--muted); font-style: italic; margin-bottom: 3px; }
   .tl-badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 3px; margin-left: 6px; }
   .tl-badge-new { background: var(--status-success-soft); color: var(--status-success); }

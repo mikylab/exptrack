@@ -38,6 +38,7 @@ _STATIC_BUNDLES = {
     "dashboard.js": (DASHBOARD_JS.encode("utf-8"), "application/javascript; charset=utf-8"),
     "favicon.svg": (_read_favicon(), "image/svg+xml"),
 }
+_DASHBOARD_HTML_BYTES = DASHBOARD_HTML.encode("utf-8")
 
 # Vendored static assets served at /vendor/<name> (auth-exempt, Host-gated).
 # The bytes are pinned build artifacts, so read each once and cache.
@@ -131,6 +132,7 @@ _GET_EXACT = {
     "/api/config/timezone":  lambda conn, qs, p: read_routes.api_get_timezone(),
     "/api/config/metrics":   lambda conn, qs, p: read_routes.api_get_metric_settings(),
     "/api/config/capture":   lambda conn, qs, p: read_routes.api_get_capture_settings(),
+    "/api/naming":           lambda conn, qs, p: read_routes.api_get_naming(conn),
     "/api/result-types":     lambda conn, qs, p: read_routes.api_result_types(),
     "/api/studies":          lambda conn, qs, p: read_routes.api_studies(conn),
     "/api/todos":            lambda conn, qs, p: read_routes.api_get_todos(),
@@ -184,9 +186,139 @@ _GET_PREFIXED = (
 )
 
 
+# ── POST routing tables ─────────────────────────────────────────────────────
+# Built once at import, like the GET tables. Each lambda looks its route up on
+# write_routes at call time, so a route monkeypatched in a test is still the
+# one called.
+
+# Experiment-scoped mutations: /api/experiment/<id>/<action>
+_POST_EXPERIMENT = {
+    "note": lambda conn, exp_id, body: write_routes.api_add_note(conn, exp_id, body),
+    "tag": lambda conn, exp_id, body: write_routes.api_add_tag(conn, exp_id, body),
+    "rename": lambda conn, exp_id, body: write_routes.api_rename(conn, exp_id, body),
+    "set-variant-of": lambda conn, exp_id, body: write_routes.api_set_variant_of(conn, exp_id, body),
+    "set-reference": lambda conn, exp_id, body: write_routes.api_set_reference(conn, exp_id, body),
+    "delete": lambda conn, exp_id, body: write_routes.api_delete(conn, exp_id),
+    "restore": lambda conn, exp_id, body: write_routes.api_restore(conn, exp_id),
+    "delete-permanent": lambda conn, exp_id, body: write_routes.api_delete_permanent(conn, exp_id, body),
+    "finish": lambda conn, exp_id, body: write_routes.api_finish(conn, exp_id),
+    "artifact": lambda conn, exp_id, body: write_routes.api_add_artifact(conn, exp_id, body),
+    "delete-tag": lambda conn, exp_id, body: write_routes.api_delete_tag(conn, exp_id, body),
+    "edit-tag": lambda conn, exp_id, body: write_routes.api_edit_tag(conn, exp_id, body),
+    "edit-notes": lambda conn, exp_id, body: write_routes.api_edit_notes(conn, exp_id, body),
+    "delete-artifact": lambda conn, exp_id, body: write_routes.api_delete_artifact(conn, exp_id, body),
+    "edit-artifact": lambda conn, exp_id, body: write_routes.api_edit_artifact(conn, exp_id, body),
+    "study": lambda conn, exp_id, body: write_routes.api_add_study(conn, exp_id, body),
+    "delete-study": lambda conn, exp_id, body: write_routes.api_delete_exp_study(conn, exp_id, body),
+    "stage": lambda conn, exp_id, body: write_routes.api_set_stage(conn, exp_id, body),
+    "image-path": lambda conn, exp_id, body: write_routes.api_image_path(conn, exp_id, body),
+    "log-path": lambda conn, exp_id, body: write_routes.api_log_path(conn, exp_id, body),
+    "log-result": lambda conn, exp_id, body: write_routes.api_log_result(conn, exp_id, body),
+    "log-metric": lambda conn, exp_id, body: write_routes.api_log_metric(conn, exp_id, body),
+    "delete-result": lambda conn, exp_id, body: write_routes.api_delete_result(conn, exp_id, body),
+    "delete-metric": lambda conn, exp_id, body: write_routes.api_delete_metric(conn, exp_id, body),
+    "rename-metric": lambda conn, exp_id, body: write_routes.api_rename_metric(conn, exp_id, body),
+    "edit-result": lambda conn, exp_id, body: write_routes.api_edit_result(conn, exp_id, body),
+    "add-param": lambda conn, exp_id, body: write_routes.api_add_param(conn, exp_id, body),
+    "edit-param": lambda conn, exp_id, body: write_routes.api_edit_param(conn, exp_id, body),
+    "delete-param": lambda conn, exp_id, body: write_routes.api_delete_param(conn, exp_id, body),
+    "rename-param": lambda conn, exp_id, body: write_routes.api_rename_param(conn, exp_id, body),
+    "edit-script": lambda conn, exp_id, body: write_routes.api_edit_script(conn, exp_id, body),
+    "save-confusion": lambda conn, exp_id, body: write_routes.api_save_confusion(conn, exp_id, body),
+    "edit-command": lambda conn, exp_id, body: write_routes.api_edit_command(conn, exp_id, body),
+    "export-diff": lambda conn, exp_id, body: write_routes.api_export_diff(conn, exp_id, body),
+}
+
+# Session-scoped mutations: /api/session/<id>/<action>
+_POST_SESSION = {
+    "note-node": lambda conn, sid, body: write_routes.api_session_note_node(conn, sid, body),
+    "rename-node": lambda conn, sid, body: write_routes.api_session_rename_node(conn, sid, body),
+    "end": lambda conn, sid, body: write_routes.api_session_end(conn, sid, body),
+    "delete": lambda conn, sid, body: write_routes.api_session_delete(conn, sid, body),
+    "restore": lambda conn, sid, body: write_routes.api_session_restore(conn, sid, body),
+    "purge": lambda conn, sid, body: write_routes.api_session_purge(conn, sid, body),
+    "finalize": lambda conn, sid, body: write_routes.api_session_finalize(conn, sid, body),
+    "delete-node": lambda conn, sid, body: write_routes.api_session_delete_node(conn, sid, body),
+    "delete-node-preview": lambda conn, sid, body: write_routes.api_session_preview_delete_node(conn, sid, body),
+    "restore-node": lambda conn, sid, body: write_routes.api_session_restore_node(conn, sid, body),
+    "promote-to-checkpoint": lambda conn, sid, body: write_routes.api_session_promote_to_checkpoint(conn, sid, body),
+    "materialize-experiment": lambda conn, sid, body: write_routes.api_session_materialize_experiment(conn, sid, body),
+    "link-experiment": lambda conn, sid, body: write_routes.api_session_link_experiment(conn, sid, body),
+    "purge-node": lambda conn, sid, body: write_routes.api_session_purge_node(conn, sid, body),
+    "empty-trash": lambda conn, sid, body: write_routes.api_session_empty_trash(conn, sid, body),
+}
+
+# Global mutations, by exact path.
+_POST_GLOBAL = {
+    "/api/delete-tag-global": lambda conn, body: write_routes.api_delete_tag_global(conn, body),
+    "/api/bulk-delete": lambda conn, body: write_routes.api_bulk_delete(conn, body),
+    "/api/bulk-restore": lambda conn, body: write_routes.api_bulk_restore(conn, body),
+    "/api/bulk-delete-permanent": lambda conn, body: write_routes.api_bulk_delete_permanent(conn, body),
+    "/api/bulk-delete-preview": lambda conn, body: write_routes.api_bulk_delete_preview(conn, body),
+    "/api/bulk-compact": lambda conn, body: write_routes.api_compact(conn, body),
+    "/api/bulk-finish": lambda conn, body: write_routes.api_bulk_finish(conn, body),
+    "/api/bulk-export": lambda conn, body: write_routes.api_bulk_export(conn, body),
+    # A read, but over a posted id set — see write_routes/param_study.py
+    "/api/multi-compare": lambda conn, body: write_routes.api_multi_compare(conn, body),
+    "/api/param-study": lambda conn, body: write_routes.api_param_study(conn, body),
+    "/api/param-matrix": lambda conn, body: write_routes.api_param_matrix(conn, body),
+    "/api/param-effects": lambda conn, body: write_routes.api_param_effects(conn, body),
+    "/api/top-runs": lambda conn, body: write_routes.api_top_runs(conn, body),
+    "/api/best-so-far": lambda conn, body: write_routes.api_best_so_far(conn, body),
+    "/api/pareto": lambda conn, body: write_routes.api_pareto(conn, body),
+    "/api/config/timezone": lambda conn, body: write_routes.api_set_timezone(body),
+    "/api/config/metrics": lambda conn, body: write_routes.api_set_metric_settings(body),
+    "/api/config/capture": lambda conn, body: write_routes.api_set_capture_settings(body),
+    "/api/config/naming": lambda conn, body: write_routes.api_set_naming_settings(body),
+    "/api/naming/script-keys": lambda conn, body: write_routes.api_set_script_name_keys(conn, body),
+    "/api/naming/preview": lambda conn, body: write_routes.api_naming_preview(conn, body),
+    "/api/primary-metric": lambda conn, body: write_routes.api_set_primary_metric(conn, body),
+    "/api/studies/create": lambda conn, body: write_routes.api_create_study(conn, body),
+    "/api/studies/add": lambda conn, body: write_routes.api_add_to_study(conn, body),
+    "/api/studies/remove": lambda conn, body: write_routes.api_remove_from_study(conn, body),
+    "/api/studies/delete": lambda conn, body: write_routes.api_delete_study(conn, body),
+    "/api/all-studies": lambda conn, body: write_routes.api_all_studies(conn),
+    "/api/bulk-add-to-study": lambda conn, body: write_routes.api_bulk_add_to_study(conn, body),
+    "/api/bulk-tag": lambda conn, body: write_routes.api_bulk_add_tag(conn, body),
+    "/api/bulk-remove-label": lambda conn, body: write_routes.api_bulk_remove_label(conn, body),
+    "/api/merge-label": lambda conn, body: write_routes.api_merge_label(conn, body),
+    "/api/study-compare": lambda conn, body: write_routes.api_study_compare(conn, body),
+    "/api/result-types": lambda conn, body: write_routes.api_manage_result_types(body),
+    "/api/experiments/create": lambda conn, body: write_routes.api_create_experiment(conn, body),
+    "/api/clean-db": lambda conn, body: write_routes.api_clean_db(conn, body),
+    "/api/vacuum-db": lambda conn, body: write_routes.api_vacuum_db(conn),
+    "/api/reset-db": lambda conn, body: write_routes.api_reset_db(conn),
+    "/api/todos/add": lambda conn, body: write_routes.api_add_todo(body),
+    "/api/todos/update": lambda conn, body: write_routes.api_update_todo(body),
+    "/api/todos/delete": lambda conn, body: write_routes.api_delete_todo(body),
+    "/api/commands/add": lambda conn, body: write_routes.api_add_command(body),
+    "/api/commands/update": lambda conn, body: write_routes.api_update_command(body),
+    "/api/commands/delete": lambda conn, body: write_routes.api_delete_command(body),
+    "/api/commands/reorder": lambda conn, body: write_routes.api_reorder_commands(body),
+    "/api/storage-info": lambda conn, body: write_routes.api_storage_info(conn),
+    "/api/tidy": lambda conn, body: write_routes.api_tidy(conn, body),
+    "/api/tidy/apply": lambda conn, body: write_routes.api_tidy_apply(conn, body),
+    "/api/tidy/empty-trash": lambda conn, body: write_routes.api_tidy_empty_trash(conn, body),
+    "/api/prune-metrics": lambda conn, body: write_routes.api_prune_metrics(conn, body),
+    "/api/backup-db": lambda conn, body: write_routes.api_backup_db(conn),
+    "/api/propagate-tag-rename": lambda conn, body: write_routes.api_propagate_tag_rename(body),
+    "/api/propagate-study-rename": lambda conn, body: write_routes.api_propagate_study_rename(body),
+    "/api/save-export": lambda conn, body: write_routes.api_save_export(body),
+    "/api/project/forget": lambda conn, body: write_routes.api_project_forget(body),
+}
+
+
 def get_db():
     from exptrack.core import get_db as _get_db
     return _get_db()
+
+
+def _rollback_quietly(conn):
+    """Drop a failed write route's pending writes; never raises."""
+    try:
+        conn.rollback()
+    except Exception:
+        pass
 
 
 # ── Serving user files ───────────────────────────────────────────────────────
@@ -451,6 +583,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         allowed = {"127.0.0.1", "localhost", "::1", allowed_host}
         return host in allowed
 
+    def _url(self) -> urllib.parse.ParseResult:
+        """``urlparse(self.path)``, parsed once per request.
+
+        Keyed on the path string rather than reset per request, because a
+        keep-alive connection reuses this handler instance for the next one.
+        """
+        cached = getattr(self, "_url_cache", None)
+        if cached is None or cached[0] != self.path:
+            cached = (self.path, urllib.parse.urlparse(self.path))
+            self._url_cache = cached
+        return cached[1]
+
     def _check_auth(self) -> bool:
         """Check Bearer token auth if a dashboard_token is configured.
         Returns True if authorized, False if rejected (error already sent).
@@ -472,7 +616,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # on network-exposed dashboards.
         auth_header = self.headers.get("Authorization", "")
         presented = auth_header[7:] if auth_header.startswith("Bearer ") else ""
-        parsed = urllib.parse.urlparse(self.path)
+        parsed = self._url()
         qs_allowed = parsed.path.startswith(_QS_TOKEN_PREFIX)
         if not presented and qs_allowed:
             qs = dict(urllib.parse.parse_qsl(parsed.query))
@@ -508,7 +652,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         from .. import config as cfg
         from .. import projects
 
-        if urllib.parse.urlparse(self.path).path in self._PROJECT_EXEMPT_PATHS:
+        if self._url().path in self._PROJECT_EXEMPT_PATHS:
             return True
 
         requested = self.headers.get(self._PROJECT_HEADER, "").strip()
@@ -520,7 +664,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # below is identical either way — the id is still matched against
             # discovery and a path is still never accepted — so this widens
             # *how* a project is named, not what may be named.
-            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            qs = urllib.parse.parse_qs(self._url().query)
             requested = (qs.get("project") or [""])[0].strip()
         if not requested:
             return True                       # default: resolve from cwd
@@ -569,11 +713,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         """
         body = json_dumps({"error": message}).encode()
         self.close_connection = True
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Connection", "close")
-        self.end_headers()
+        self._send_head(len(body), "application/json", None, _CSP_STRICT,
+                        (("Connection", "close"),), status=status)
         self.wfile.write(body)
 
     # ── GET routing ──────────────────────────────────────────────────────────
@@ -582,7 +723,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self._host_allowed():
             self.send_error(403, "Forbidden: bad Host header")
             return
-        parsed = urllib.parse.urlparse(self.path)
+        parsed = self._url()
         path = parsed.path
 
         # Serve the HTML shell without auth so the browser can show a login prompt
@@ -704,7 +845,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # safe because send_error closes the connection.
         if not self._activate_requested_project():
             return
-        parsed = urllib.parse.urlparse(self.path)
+        parsed = self._url()
         path = parsed.path
         content_len = int(self.headers.get('Content-Length', 0))
         if content_len > 10 * 1024 * 1024:  # 10MB limit
@@ -715,134 +856,34 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (ValueError, UnicodeDecodeError):
             self.send_error(400, "Invalid JSON body")
             return
+        # Every route reads its body with .get(); a list, string, number or
+        # null that parsed fine used to raise there and come back as a 500.
+        if not isinstance(body, dict):
+            self.send_error(400, "JSON body must be an object")
+            return
         conn = get_db()
 
-        # Experiment-scoped mutations: /api/experiment/<id>/<action>
         if path.startswith("/api/experiment/"):
             parts = path.split("/")
             exp_id = parts[-2] if len(parts) >= 4 else ""
             action = parts[-1] if len(parts) >= 4 else ""
-
-            dispatch = {
-                "note":            lambda: write_routes.api_add_note(conn, exp_id, body),
-                "tag":             lambda: write_routes.api_add_tag(conn, exp_id, body),
-                "rename":          lambda: write_routes.api_rename(conn, exp_id, body),
-                "set-variant-of":  lambda: write_routes.api_set_variant_of(conn, exp_id, body),
-                "set-reference":   lambda: write_routes.api_set_reference(conn, exp_id, body),
-                "delete":          lambda: write_routes.api_delete(conn, exp_id),
-                "restore":         lambda: write_routes.api_restore(conn, exp_id),
-                "delete-permanent": lambda: write_routes.api_delete_permanent(conn, exp_id, body),
-                "finish":          lambda: write_routes.api_finish(conn, exp_id),
-                "artifact":        lambda: write_routes.api_add_artifact(conn, exp_id, body),
-                "delete-tag":      lambda: write_routes.api_delete_tag(conn, exp_id, body),
-                "edit-tag":        lambda: write_routes.api_edit_tag(conn, exp_id, body),
-                "edit-notes":      lambda: write_routes.api_edit_notes(conn, exp_id, body),
-                "delete-artifact": lambda: write_routes.api_delete_artifact(conn, exp_id, body),
-                "edit-artifact":   lambda: write_routes.api_edit_artifact(conn, exp_id, body),
-                "study":           lambda: write_routes.api_add_study(conn, exp_id, body),
-                "delete-study":    lambda: write_routes.api_delete_exp_study(conn, exp_id, body),
-                "stage":           lambda: write_routes.api_set_stage(conn, exp_id, body),
-                "image-path":      lambda: write_routes.api_image_path(conn, exp_id, body),
-                "log-path":        lambda: write_routes.api_log_path(conn, exp_id, body),
-                "log-result":      lambda: write_routes.api_log_result(conn, exp_id, body),
-                "log-metric":      lambda: write_routes.api_log_metric(conn, exp_id, body),
-                "delete-result":   lambda: write_routes.api_delete_result(conn, exp_id, body),
-                "delete-metric":   lambda: write_routes.api_delete_metric(conn, exp_id, body),
-                "rename-metric":   lambda: write_routes.api_rename_metric(conn, exp_id, body),
-                "edit-result":     lambda: write_routes.api_edit_result(conn, exp_id, body),
-                "add-param":       lambda: write_routes.api_add_param(conn, exp_id, body),
-                "edit-param":      lambda: write_routes.api_edit_param(conn, exp_id, body),
-                "delete-param":    lambda: write_routes.api_delete_param(conn, exp_id, body),
-                "rename-param":    lambda: write_routes.api_rename_param(conn, exp_id, body),
-                "edit-script":     lambda: write_routes.api_edit_script(conn, exp_id, body),
-                "save-confusion":  lambda: write_routes.api_save_confusion(conn, exp_id, body),
-                "edit-command":    lambda: write_routes.api_edit_command(conn, exp_id, body),
-                "export-diff":     lambda: write_routes.api_export_diff(conn, exp_id, body),
-            }
-            handler = dispatch.get(action)
-            if handler:
-                self._run_post(handler, conn)
+            route = _POST_EXPERIMENT.get(action)
+            if route:
+                self._run_post(lambda: route(conn, exp_id, body), conn)
                 return
 
-        # Session-scoped mutations: /api/session/<id>/<action>
         if path.startswith("/api/session/"):
             parts = path.split("/")
             if len(parts) >= 5:
-                sid = parts[-2]
-                action = parts[-1]
-                sess_dispatch = {
-                    "note-node":            lambda: write_routes.api_session_note_node(conn, sid, body),
-                    "rename-node":          lambda: write_routes.api_session_rename_node(conn, sid, body),
-                    "end":                  lambda: write_routes.api_session_end(conn, sid, body),
-                    "delete":               lambda: write_routes.api_session_delete(conn, sid, body),
-                    "restore":              lambda: write_routes.api_session_restore(conn, sid, body),
-                    "purge":                lambda: write_routes.api_session_purge(conn, sid, body),
-                    "finalize":             lambda: write_routes.api_session_finalize(conn, sid, body),
-                    "delete-node":          lambda: write_routes.api_session_delete_node(conn, sid, body),
-                    "delete-node-preview":  lambda: write_routes.api_session_preview_delete_node(conn, sid, body),
-                    "restore-node":         lambda: write_routes.api_session_restore_node(conn, sid, body),
-                    "promote-to-checkpoint": lambda: write_routes.api_session_promote_to_checkpoint(conn, sid, body),
-                    "materialize-experiment": lambda: write_routes.api_session_materialize_experiment(conn, sid, body),
-                    "link-experiment":      lambda: write_routes.api_session_link_experiment(conn, sid, body),
-                    "purge-node":           lambda: write_routes.api_session_purge_node(conn, sid, body),
-                    "empty-trash":          lambda: write_routes.api_session_empty_trash(conn, sid, body),
-                }
-                handler = sess_dispatch.get(action)
-                if handler:
-                    self._run_post(handler, conn)
+                sid, action = parts[-2], parts[-1]
+                route = _POST_SESSION.get(action)
+                if route:
+                    self._run_post(lambda: route(conn, sid, body), conn)
                     return
 
-        # Global mutations
-        global_dispatch = {
-            "/api/delete-tag-global":    lambda: write_routes.api_delete_tag_global(conn, body),
-            "/api/bulk-delete":          lambda: write_routes.api_bulk_delete(conn, body),
-            "/api/bulk-restore":         lambda: write_routes.api_bulk_restore(conn, body),
-            "/api/bulk-delete-permanent": lambda: write_routes.api_bulk_delete_permanent(conn, body),
-            "/api/bulk-delete-preview":  lambda: write_routes.api_bulk_delete_preview(conn, body),
-            "/api/bulk-compact":         lambda: write_routes.api_compact(conn, body),
-            "/api/bulk-finish":          lambda: write_routes.api_bulk_finish(conn, body),
-            "/api/bulk-export":          lambda: write_routes.api_bulk_export(conn, body),
-            # A read, but over a posted id set — see write_routes/param_study.py
-            "/api/multi-compare":        lambda: write_routes.api_multi_compare(conn, body),
-            "/api/param-study":          lambda: write_routes.api_param_study(conn, body),
-            "/api/param-matrix":         lambda: write_routes.api_param_matrix(conn, body),
-            "/api/param-effects":        lambda: write_routes.api_param_effects(conn, body),
-            "/api/top-runs":             lambda: write_routes.api_top_runs(conn, body),
-            "/api/best-so-far":          lambda: write_routes.api_best_so_far(conn, body),
-            "/api/pareto":               lambda: write_routes.api_pareto(conn, body),
-            "/api/config/timezone":      lambda: write_routes.api_set_timezone(body),
-            "/api/config/metrics":       lambda: write_routes.api_set_metric_settings(body),
-            "/api/config/capture":       lambda: write_routes.api_set_capture_settings(body),
-            "/api/primary-metric":       lambda: write_routes.api_set_primary_metric(conn, body),
-            "/api/studies/create":       lambda: write_routes.api_create_study(conn, body),
-            "/api/studies/add":          lambda: write_routes.api_add_to_study(conn, body),
-            "/api/studies/remove":       lambda: write_routes.api_remove_from_study(conn, body),
-            "/api/studies/delete":       lambda: write_routes.api_delete_study(conn, body),
-            "/api/all-studies":          lambda: write_routes.api_all_studies(conn),
-            "/api/bulk-add-to-study":    lambda: write_routes.api_bulk_add_to_study(conn, body),
-            "/api/result-types":         lambda: write_routes.api_manage_result_types(body),
-            "/api/experiments/create":   lambda: write_routes.api_create_experiment(conn, body),
-            "/api/clean-db":             lambda: write_routes.api_clean_db(conn, body),
-            "/api/vacuum-db":            lambda: write_routes.api_vacuum_db(conn),
-            "/api/reset-db":             lambda: write_routes.api_reset_db(conn),
-            "/api/todos/add":            lambda: write_routes.api_add_todo(body),
-            "/api/todos/update":         lambda: write_routes.api_update_todo(body),
-            "/api/todos/delete":         lambda: write_routes.api_delete_todo(body),
-            "/api/commands/add":         lambda: write_routes.api_add_command(body),
-            "/api/commands/update":      lambda: write_routes.api_update_command(body),
-            "/api/commands/delete":      lambda: write_routes.api_delete_command(body),
-            "/api/commands/reorder":     lambda: write_routes.api_reorder_commands(body),
-            "/api/storage-info":         lambda: write_routes.api_storage_info(conn),
-            "/api/prune-metrics":        lambda: write_routes.api_prune_metrics(conn, body),
-            "/api/backup-db":            lambda: write_routes.api_backup_db(conn),
-            "/api/propagate-tag-rename": lambda: write_routes.api_propagate_tag_rename(body),
-            "/api/propagate-study-rename": lambda: write_routes.api_propagate_study_rename(body),
-            "/api/save-export":          lambda: write_routes.api_save_export(body),
-            "/api/project/forget":       lambda: write_routes.api_project_forget(body),
-        }
-        handler = global_dispatch.get(path)
-        if handler:
-            self._run_post(handler, conn)
+        route = _POST_GLOBAL.get(path)
+        if route:
+            self._run_post(lambda: route(conn, body), conn)
         else:
             self.send_error(404)
 
@@ -893,8 +934,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def _send_head(self, length: int, ctype: str, cache_control: str | None,
-                   csp: str, extra_headers=()):
-        self.send_response(200)
+                   csp: str, extra_headers=(), status: int = 200):
+        self.send_response(status)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(length))
         if cache_control:
@@ -935,7 +976,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         # a browser heuristically reused yesterday's shell after an upgrade,
         # which pointed at yesterday's bundle — the dashboard kept showing the
         # old UI until a hard reload.
-        self._send_bytes(DASHBOARD_HTML.encode(), "text/html; charset=utf-8",
+        self._send_bytes(_DASHBOARD_HTML_BYTES, "text/html; charset=utf-8",
                          "no-cache", csp=_CSP_HTML)
 
     def _json(self, data):
@@ -955,12 +996,21 @@ class DashboardHandler(BaseHTTPRequestHandler):
         entire batch mid-commit. The dashboard UI always posts full ids; this
         guards the JSON API against a CLI-shaped client that posts prefixes.
         No checkpoint on the error path — nothing was committed.
+
+        On any exception the connection is rolled back first. The connection
+        is the thread's cached one, so a route that raised halfway through a
+        batch otherwise left its writes pending, and the next request's
+        commit on this thread saved half a batch nobody asked for.
         """
         try:
             result = handler()
         except AmbiguousPrefixError as e:
+            _rollback_quietly(conn)
             self._json({"error": str(e)})
             return
+        except Exception:
+            _rollback_quietly(conn)
+            raise   # handle_one_request turns it into a readable 500
         self._json(result)
         self._wal_checkpoint(conn)
 

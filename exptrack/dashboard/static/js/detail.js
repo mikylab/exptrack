@@ -17,12 +17,18 @@ function _diffNotice(msg, note) {
 // re-opening Analyze and re-ticking every row.
 let _compareOrigin = '';
 
-function _setCompareOrigin(origin) {
-  _compareOrigin = origin || '';
+// `'run'` means the comparison was started from an open run (the rail's
+// Compare buttons, Tools → Compare with…, Compare with previous): Back returns
+// to that run, the place the reader compared *from*.
+let _compareOriginRun = '';
+function _setCompareOrigin(origin, runId) {
+  _compareOrigin = origin === 'run' && !runId ? '' : (origin || '');
+  _compareOriginRun = _compareOrigin === 'run' ? runId : '';
   const btn = document.getElementById('compare-back');
   if (!btn) return;
-  btn.textContent = _compareOrigin === 'matrix'
-    ? '← Back to parameter matrix' : '← Back to experiments';
+  btn.textContent = _compareOrigin === 'matrix' ? '← Back to parameter matrix'
+    : _compareOrigin === 'run' ? '← Back to run'
+      : _compareOrigin === 'studies' ? '← Back to Compare studies' : '← Back to experiments';
 }
 
 // Compare's Back. The matrix keeps its own picks (`_matrixSelected` survives
@@ -32,6 +38,20 @@ function closeCompareView() {
   if (_compareOrigin === 'matrix') {
     _setCompareOrigin('');
     openParamMatrix({replaceHash: true});
+    return;
+  }
+  // A step's runs opened from Compare studies: back to that comparison.
+  if (_compareOrigin === 'studies') {
+    _setCompareOrigin('');
+    reopenStudyCompare();
+    return;
+  }
+  if (_compareOrigin === 'run' && _compareOriginRun) {
+    const id = _compareOriginRun;
+    _setCompareOrigin('');
+    // Replaces the compare entry, as the matrix's Back does: a push left
+    // #run → #compare → #run, so the browser's Back went back *into* Compare.
+    refreshDetail(id, {keepSidebar: true});
     return;
   }
   showWelcome();
@@ -67,10 +87,12 @@ async function compareRuns(ids, origin) {
     return;
   }
   owlSpeak('compare');
+  // Read before the view changes: once Compare is up, no run is open.
+  const fromRun = origin === 'run' ? _openRunId() : '';
   showCompareView();
   // *After* raising the view: showCompareView resets the origin to the
   // experiments list, since that is where the toolbar button comes from.
-  _setCompareOrigin(origin);
+  _setCompareOrigin(origin, fromRun);
   // Pre-tick the runs being compared in the multi picker — `selectedIds` is
   // the right set only when the table is what we were called from. The picker
   // is deliberately not awaited: it pages the whole run list on a cold Compare
@@ -91,7 +113,23 @@ async function compareSelected() {
 }
 
 async function compareWithPrevious(prevId, curId) {
-  await compareRuns([prevId, curId]);
+  await compareRuns([prevId, curId], 'run');
+}
+
+// Tools → "Compare with other runs…": the one run picker, with the open run
+// already ticked, for the run that isn't near this one in the rail.
+function openCompareWithPicker(id) {
+  openRunPicker({
+    crossProject: true,
+    title: 'Compare this run with…',
+    mode: 'multi',
+    preselect: [id],
+    confirmLabel: 'Compare these runs',
+    minPicks: 2,
+    minReason: 'Pick at least one other run',
+    // Back returns to this run only if it is still one of those compared.
+    onConfirm: ids => compareRuns(ids, ids.includes(id) ? 'run' : ''),
+  });
 }
 
 function filterExps(status) {
@@ -136,12 +174,6 @@ function _cmpCacheUse() {
   _cmpExps = c ? c.exps : [];
   _cmpTotal = c ? c.total : 0;
   _cmpHasMore = c ? c.hasMore : false;
-}
-
-function _cmpCacheStore() {
-  _cmpCacheByProject[_cmpCacheKey()] =
-    {exps: _cmpExps, total: _cmpTotal, hasMore: _cmpHasMore,
-     byId: new Map(_cmpExps.map(x => [x.id, x]))};
 }
 
 // Drop the *current* project's copy only: a mutation in one project says
@@ -226,16 +258,23 @@ function _cmpOptionLabel(e) {
 // A run's display name from the shared cache, for surfaces that hold ids and
 // have to show something a human recognizes. Falls back to the id prefix rather
 // than rendering nothing for a run the cache has not paged in yet.
-function _cmpLabelFor(id) {
-  // The id may be qualified, so the name is looked up in *that* project's
-  // cache — searching the page's list for a foreign run finds nothing and
-  // falls back to an id prefix, which is the one label that says least.
+// The cached run for a (possibly qualified) id, or null.
+function _cmpExpFor(id) {
   const q = splitQualifiedRunId(id);
   const entry = _cmpCacheByProject[_cmpCacheKey(q.project)];
   const hit = entry
     ? (entry.byId ? entry.byId.get(q.id) : entry.exps.find(x => x.id === q.id))
     : null;
-  const name = (hit && hit.e && hit.e.name) || String(q.id).slice(0, 8);
+  return (hit && hit.e) || null;
+}
+
+function _cmpLabelFor(id) {
+  // The id may be qualified, so the name is looked up in *that* project's
+  // cache — searching the page's list for a foreign run finds nothing and
+  // falls back to an id prefix, which is the one label that says least.
+  const q = splitQualifiedRunId(id);
+  const e = _cmpExpFor(id);
+  const name = (e && e.name) || String(q.id).slice(0, 8);
   // Two projects can hold runs with the same name, so a foreign run's label
   // leads with where it came from.
   return q.project ? projectName(q.project) + ' / ' + name : name;
@@ -738,6 +777,36 @@ function _buildEnvironmentSection(env) {
 // those from re-querying it every time.
 let _prevByScriptCache = { id: null, data: null };
 
+// A failed run's traceback, folded to its last lines: where the script broke
+// and the error itself. Shown whole, a run started before the wrapper's own
+// frames were trimmed spent a dozen lines on `runpy` above that, and the
+// panel pushed the tabs a screen down on every tab of the run.
+const _TB_TAIL_LINES = 6;
+function _errorTracebackHtml(text) {
+  const lines = String(text).replace(/\s+$/, '').split('\n');
+  if (lines.length <= _TB_TAIL_LINES + 2) {
+    return '<pre class="error-panel-tb">' + esc(text) + '</pre>';
+  }
+  // From the innermost frame (where it broke) to the end: a fixed tail of an
+  // older run still showed the `<frozen runpy>` frames above it.
+  let from = lines.length - _TB_TAIL_LINES;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/^\s*File "/.test(lines[i])) { from = i; break; }
+  }
+  return '<pre class="error-panel-tb tb-tail">' + esc(lines.slice(Math.max(0, from)).join('\n')) + '</pre>'
+    + '<pre class="error-panel-tb tb-full">' + esc(text) + '</pre>'
+    + '<button class="error-panel-more" onclick="toggleErrorTraceback(this)" data-n="' + lines.length + '">'
+    + 'Show the whole traceback (' + lines.length + ' lines)</button>';
+}
+
+function toggleErrorTraceback(btn) {
+  const panel = btn.closest('.error-panel');
+  if (!panel) return;
+  const open = panel.classList.toggle('tb-open');
+  btn.textContent = open ? 'Show only the last lines'
+    : 'Show the whole traceback (' + btn.dataset.n + ' lines)';
+}
+
 async function refreshDetail(id, opts) {
   // `opts.keepSidebar` marks a lateral move between runs (the filmstrip, the
   // vs-previous links, returning from the matrix) rather than an entry into the
@@ -800,7 +869,10 @@ async function refreshDetail(id, opts) {
   // before our responses landed. Bail before any DOM write so a slow response
   // for experiment A can't overwrite the panel now showing experiment B.
   if (currentDetailId !== id) return;
-  if (!exp || exp.error) {
+  // A missing run is `{error: "not found"}` with no id. `exp.error` alone is
+  // not a failure: on a failed run it is the captured traceback, and testing
+  // it here turned every failed run into an error screen that couldn't open.
+  if (!exp || !exp.id) {
     if (_panel) _panel.innerHTML = _detailErrorHtml(id, (exp && exp.error) || 'Experiment not found.');
     return;
   }
@@ -811,6 +883,13 @@ async function refreshDetail(id, opts) {
   if (exp.id !== id) {
     currentDetailId = exp.id;
     _pushViewHash(_currentRunHash(exp.id), true);
+  }
+  // The run is open from here: the rail marks it (it was drawn before the
+  // data, and under a prefix, unmarked) and brings it into view on entry.
+  if (_detailLoadedId !== exp.id) {
+    _detailLoadedId = exp.id;
+    renderExpList();
+    if (isInitialEntry) _revealOpenRun();
   }
 
   const regularParams = {};
@@ -876,10 +955,12 @@ async function refreshDetail(id, opts) {
       // not measured on the other side. Skip it so the card doesn't flood with
       // "—→value" rows when the previous run logged no (or different) metrics.
       if (before === undefined || after === undefined) return null;
-      const { differs, html: delta } = metricDelta(before, after, k);
+      const dir = metricJudgedDirection(k, [exp, prevByScript]);
+      const { differs, html: delta } = metricDelta(before, after, k, dir);
       if (!differs) return null;
       const [sb, sa] = fmtMetricPair(before, after);
-      return `<tr><td>${esc(abbrevMetric(k))}</td><td>${esc(sb)}</td><td>${esc(sa)}</td><td>${delta}</td></tr>`;
+      const logged = dir === 0 ? ' <span class="metric-logged">logged</span>' : '';
+      return `<tr><td>${esc(abbrevMetric(k))}${logged}</td><td>${esc(sb)}</td><td>${esc(sa)}</td><td>${delta}</td></tr>`;
     }).filter(Boolean);
     const metricsBody = changeTableHtml(['Metric', 'Previous', 'This run', 'Delta'], metricRows);
 
@@ -887,8 +968,14 @@ async function refreshDetail(id, opts) {
     // which of the two runs came first (see relEarlier).
     const prevAge = relEarlier(prevByScript.created_at, exp.created_at);
     const prevWhen = prevAge || fmtDt(prevByScript.created_at);
-    whatChangedHtml = `<div class="what-changed-card">
-      <h2 class="section-toggle" onclick="this.classList.toggle('collapsed')">What changed <span style="font-weight:normal;font-size:12px;color:var(--muted)" title="${esc(prevByScript.name)} — started ${esc(fmtDtFull(prevByScript.created_at))}">vs "${esc(shortRunLabel(prevByScript.name))}" — ${esc(prevWhen)}</span>${_baselineFailedTag(prevByScript.status)}
+    // Collapsed: the "vs previous run" strip at the top of the page is the
+    // summary, and this card is its full diff (the strip links here). Both
+    // open showed the same comparison twice, one screen apart. Once opened it
+    // stays open across this run's rebuilds (a live run's poll, an edit), which
+    // re-render Overview and used to snap it shut under the reader.
+    const wcOpen = _whatChangedOpenFor === exp.id;
+    whatChangedHtml = `<div class="what-changed-card" id="what-changed-card">
+      <h2 class="section-toggle${wcOpen ? '' : ' collapsed'}" onclick="_toggleWhatChanged(this, '${escJsAttr(exp.id)}')">What changed — full diff <span style="font-weight:normal;font-size:12px;color:var(--muted)" title="${esc(prevByScript.name)} — started ${esc(fmtDtFull(prevByScript.created_at))}">vs "${esc(shortRunLabel(prevByScript.name, undefined, prevByScript.script))}" — ${esc(prevWhen)}</span>${_baselineFailedTag(prevByScript.status)}
         <span class="section-actions" onclick="event.stopPropagation()"><button class="copy-btn" onclick="copyWhatChanged('${escJsAttr(prevByScript.id)}','${escJsAttr(exp.id)}')" title="Copy what changed — pastes as tables into OneNote or Word, as markdown elsewhere">Copy</button><button class="copy-btn" onclick="exportWhatChanged('${escJsAttr(prevByScript.id)}','${escJsAttr(exp.id)}')" title="Download what changed as markdown, with the code patch">Export</button><button class="copy-btn" onclick="compareWithPrevious('${prevByScript.id}','${exp.id}')" title="Open full side-by-side compare">Compare</button></span>
       </h2>
       <div class="section-body">${_baselineFailedNote(prevByScript.status, metricRows.length)}${paramsBody}${metricsBody}
@@ -914,7 +1001,7 @@ async function refreshDetail(id, opts) {
     const displayKey = showFullKey ? abbrevMetric(m.key) : abbrevMetric(m.key.includes('/') ? m.key.split('/').slice(1).join('/') : m.key);
     const sMin = m.step_min, sMax = m.step_max;
     const stepStr = sMin == null ? '--' : (sMin === sMax ? String(sMin) : sMin + '-' + sMax);
-    return `<tr><td style="color:${keyColor}" class="editable-hint" ondblclick="startMetricRename('${exp.id}','${escJsAttr(m.key)}',this)" title="${esc(m.key)} — double-click to rename">${esc(displayKey)}</td><td${editAttr}>${m.last?.toFixed(4) ?? '--'}</td><td>${m.min?.toFixed(4) ?? '--'}</td><td>${m.max?.toFixed(4) ?? '--'}</td><td style="font-size:12px;color:var(--muted)">${stepStr}</td><td><span class="source-badge ${src}">${src}</span> ${delBtn}</td></tr>`;
+    return `<tr><td style="color:${keyColor}" class="editable-hint" ondblclick="startMetricRename('${exp.id}','${escJsAttr(m.key)}',this)" title="${esc(m.key)} — double-click to rename">${esc(displayKey)}${metricShadowsSetting(m.key, [exp]) ? ' <span class="metric-logged" title="A logged value of the setting of the same name, not a result">logged</span>' : ''}</td><td${editAttr}>${m.last?.toFixed(4) ?? '--'}</td><td>${m.min?.toFixed(4) ?? '--'}</td><td>${m.max?.toFixed(4) ?? '--'}</td><td style="font-size:12px;color:var(--muted)">${stepStr}</td><td><span class="source-badge ${src}">${src}</span> ${delBtn}</td></tr>`;
   }
   // Group metrics by prefix
   const metricGroups = {};
@@ -1040,25 +1127,11 @@ async function refreshDetail(id, opts) {
     reproHtml = '<div class="reproduce-box"><div class="reproduce-header"><span class="label">Reproduce</span></div><code class="reproduce-cmd editable-hint" id="detail-command" ondblclick="startDetailCommandEdit(\'' + exp.id + '\')" title="Double-click to add command" style="color:var(--muted);cursor:pointer">double-click to add command</code></div>';
   }
 
-  const expTags = exp.tags || [];
-  const tagsHtml = '<span class="detail-tags-inline" id="detail-tags-area">' +
-    (expTags.length
-      ? expTags.map(t => '<span class="tag-removable">#' + esc(t) +
-        ' <span class="tag-delete" onclick="event.stopPropagation();deleteTagInline(\'' + exp.id + '\',\'' + escJsAttr(t) + '\')" title="Remove tag from this experiment">&times;</span>' +
-        '</span>').join('')
-      : '') +
-    '<span class="tag-input-area" id="detail-tag-input-area"></span>' +
-    '</span>';
-
-  const expStudies = exp.studies || [];
-  const studiesDetailHtml = '<span class="detail-tags-inline" id="detail-studies-area">' +
-    (expStudies.length
-      ? expStudies.map(g => '<span class="tag-removable" style="background:rgba(44,90,160,0.1);color:var(--blue)">' + esc(g) +
-        ' <span class="tag-delete" onclick="event.stopPropagation();deleteStudyInline(\'' + exp.id + '\',\'' + escJsAttr(g) + '\')" title="Remove study">&times;</span>' +
-        '</span>').join('')
-      : '') +
-    '<span class="tag-input-area" id="detail-study-input-area"></span>' +
-    '</span>';
+  // The run's studies then tags, as in the table's Labels cell, with
+  // `+ label` opening the labelling box (also the L key's anchor). A label
+  // here is not a filter: the run page has no list to narrow.
+  const labelsHtml = '<span class="detail-labels" id="detail-labels-area">'
+    + labelsCellHtml(exp, {page: true}) + '</span>';
 
   // Session origin back-link: when a run came from (or is linked to) a Session
   // Trees node, show a breadcrumb back to the session/checkpoint/branch so the
@@ -1116,7 +1189,7 @@ async function refreshDetail(id, opts) {
       '<span class="error-panel-icon">✕</span> Run failed' +
       '<button class="copy-btn" data-tb="' + esc(errBody).replace(/"/g,'&quot;') +
       '" onclick="navigator.clipboard.writeText(this.dataset.tb).then(()=>owlSay(\'Copied!\'))">Copy</button>' +
-      '</div><pre class="error-panel-tb">' + esc(errBody) + '</pre>' +
+      '</div>' + _errorTracebackHtml(errBody) +
       (!exp.error ? '<div class="error-panel-note">No traceback was captured for this run.</div>' : '') +
       '</div>'
   ) : '';
@@ -1175,7 +1248,7 @@ async function refreshDetail(id, opts) {
       <div id="split-head" class="split-head"></div>
 
       <div id="detail-tab-overview">${_overviewHtml(exp, {
-        whatChangedHtml, metricRows, logResultForm, reproHtml, tagsHtml, studiesHtml: studiesDetailHtml, diffData, diffCompacted,
+        whatChangedHtml, metricRows, logResultForm, reproHtml, labelsHtml, diffData, diffCompacted,
         paramsCard: _paramsCardHtml(exp, paramRows, addParamForm, Object.keys(regularParams).length),
       })}</div>
 
@@ -1218,26 +1291,6 @@ async function refreshDetail(id, opts) {
   if (exp.reference) loadVsReference(exp.id);
   else { const strip = document.getElementById('vs-ref-strip');
          if (strip) strip.style.display = 'none'; }
-
-  // Wire up inline tag input in detail view
-  const tagInputArea = document.getElementById('detail-tag-input-area');
-  if (tagInputArea) {
-    const detailTags = [...(exp.tags || [])];
-    const { wrapper, input } = createTagInput(exp.id, detailTags, null, () => {
-      loadExperiments().then(() => refreshDetail(exp.id));
-    }, { placeholder: '+ add tag', style: 'width:120px;font-size:13px;padding:4px 6px' });
-    tagInputArea.appendChild(wrapper);
-  }
-
-  // Wire up inline study input in detail view
-  const studyInputArea = document.getElementById('detail-study-input-area');
-  if (studyInputArea) {
-    const detailStudies = [...(exp.studies || [])];
-    const { wrapper: sWrapper, input: sInput } = createStudyInput(exp.id, detailStudies, null, () => {
-      loadExperiments().then(() => refreshDetail(exp.id));
-    }, { placeholder: '+ add study', style: 'width:130px;font-size:13px;padding:4px 6px' });
-    studyInputArea.appendChild(sWrapper);
-  }
 
   // Cache metrics data for Charts tab and render overview preview
   _chartsMetricsData = metricsData;
@@ -1423,7 +1476,7 @@ async function addParam(id) {
     loadExperiments();
     owlSay('Added param ' + key);
   } else {
-    alert(d.error || 'Failed to add param');
+    toast(d.error || 'Failed to add param');
   }
 }
 
@@ -1431,7 +1484,7 @@ async function deleteParam(id, key) {
   if (!confirm('Delete param "' + key + '"?')) return;
   const d = await postApi('/api/experiment/' + id + '/delete-param', {key});
   if (d.ok) { refreshDetail(id); loadExperiments(); }
-  else alert(d.error || 'Failed to delete param');
+  else toast(d.error || 'Failed to delete param');
 }
 
 function startParamEdit(id, key, td) {
@@ -1454,7 +1507,7 @@ function startParamEdit(id, key, td) {
     if (val.trim() === currentText) { restore(); return; }
     const d = await postApi('/api/experiment/' + id + '/edit-param', {key, value: val});
     if (d.ok) { refreshDetail(id); loadExperiments(); }
-    else { restore(); alert(d.error || 'Failed'); }
+    else { restore(); toast(d.error || 'Failed'); }
   };
   input.onblur = save;
   input.onkeydown = (e) => {
@@ -1481,7 +1534,7 @@ function startParamRename(id, key, td) {
       if (newKey && newKey !== key) {
         const d = await postApi('/api/experiment/' + id + '/rename-param', {old_key: key, new_key: newKey});
         if (d.ok) { refreshDetail(id); loadExperiments(); owlSay('Renamed: ' + newKey); return; }
-        else alert(d.error || 'Failed to rename');
+        else toast(d.error || 'Failed to rename');
       }
     }
     td.innerHTML = savedHtml;
@@ -1502,7 +1555,9 @@ async function _autoRefreshPoll() {
     // api() returns null on a failed request (it has already surfaced the
     // error bar) — reading .error off that throws into the catch below, which
     // swallows it, so one bad poll used to look identical to a healthy one.
-    if (!exp || exp.error) return;
+    // `exp.error` is a failed run's traceback, not a failed request: a watched
+    // run that crashed must still reach the status check below.
+    if (!exp || !exp.id) return;
 
     // The run may have been closed, or switched away from, while we waited.
     if (!_autoRefreshExpId || currentDetailId !== _autoRefreshExpId) return;

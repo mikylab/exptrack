@@ -20,7 +20,12 @@ from ..core.db import (
     resolve_git_diff,
 )
 from ..core.queries import find_experiment
-from ..core.storage import compact_git_diffs, preview_git_diff_compact
+from ..core.storage import (
+    compact_git_diffs,
+    preview_cell_source_compact,
+    preview_git_diff_compact,
+    preview_timeline_diff_compact,
+)
 from ..core.utils import json_dumps
 from .formatting import (
     C,
@@ -302,9 +307,6 @@ def cmd_ui_logs(args):
 def cmd_ui_stop(args):
     """Stop the background dashboard, verifying the port was released."""
     from ..dashboard import daemon
-    if getattr(args, "_subcmd", None) == "ui-stop":
-        print(col("`exptrack ui-stop` is deprecated; use `exptrack ui stop`.", Y),
-              file=sys.stderr)
     try:
         result = daemon.stop(force=getattr(args, "force", False),
                              port=getattr(args, "port", None))
@@ -352,96 +354,79 @@ def cmd_stale(args):
             print(f"  {col(r['id'][:6], C)}  {r['name'][:50]}")
 
 
-def cmd_upgrade(args):
-    """Run schema migrations and optionally reinstall the package."""
-    conn = get_db()
-
-    # get_db() skips _ensure_schema when the user_version stamp matches; a
-    # manual upgrade must always re-verify every table, so force a full run.
-    from exptrack.core.db import _ensure_schema
-    _ensure_schema(conn, force=True)
-
-    migrations = []
-
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(experiments)").fetchall()}
-
-    new_cols = {
-        "hostname":   "TEXT",
-        "python_ver": "TEXT",
-        "duration_s": "REAL",
-        "notes":      "TEXT",
-        "tags":       "TEXT",
-        "command":    "TEXT",
-    }
-    for col_name, col_type in new_cols.items():
-        if col_name not in cols:
-            conn.execute(f"ALTER TABLE experiments ADD COLUMN {col_name} {col_type}")
-            migrations.append(f"experiments.{col_name}")
-
-    art_cols = {row[1] for row in conn.execute("PRAGMA table_info(artifacts)").fetchall()}
-    if "timeline_seq" not in art_cols:
-        conn.execute("ALTER TABLE artifacts ADD COLUMN timeline_seq INTEGER")
-        migrations.append("artifacts.timeline_seq")
-
-    tables = {row[0] for row in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
-    ).fetchall()}
-
-    if "timeline" not in tables:
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS timeline (
-                id          INTEGER PRIMARY KEY AUTOINCREMENT,
-                exp_id      TEXT NOT NULL,
-                seq         INTEGER NOT NULL,
-                event_type  TEXT NOT NULL,
-                cell_hash   TEXT,
-                cell_pos    INTEGER,
-                key         TEXT,
-                value       TEXT,
-                prev_value  TEXT,
-                source_diff TEXT,
-                ts          TEXT NOT NULL
-            );
-            CREATE INDEX IF NOT EXISTS idx_timeline_exp_seq
-                ON timeline(exp_id, seq);
-            CREATE INDEX IF NOT EXISTS idx_timeline_exp_type
-                ON timeline(exp_id, event_type);
-        """)
-        migrations.append("timeline table")
-
-    if "cell_lineage" not in tables:
-        conn.executescript("""
-            CREATE TABLE IF NOT EXISTS cell_lineage (
-                cell_hash   TEXT PRIMARY KEY,
-                notebook    TEXT NOT NULL,
-                source      TEXT NOT NULL,
-                parent_hash TEXT,
-                created_at  TEXT NOT NULL
-            );
-        """)
-        migrations.append("cell_lineage table")
-
-    # New indexes
+def _stored_stamp(db_path: Path) -> int | None:
+    """A database's schema stamp, read without migrating it (None if absent)."""
+    if not db_path.is_file():
+        return None
+    import sqlite3
     try:
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_exp_created ON experiments(created_at)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_exp_status ON experiments(status)")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_artifacts_exp ON artifacts(exp_id)")
-    except Exception as e:
-        print(f"[exptrack] warning: could not create indexes: {e}", file=sys.stderr)
+        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0])
+        finally:
+            conn.close()
+    except (sqlite3.Error, TypeError, ValueError):
+        return None
 
-    conn.commit()
 
-    if migrations:
-        print(col(f"Migrations applied: {', '.join(migrations)}", G))
+def cmd_upgrade(args):
+    """Run schema migrations and optionally reinstall the package.
+
+    The stamp is read before ``get_db()`` because opening the database is
+    itself what migrates it — reading afterwards always said "up to date".
+    The migrations are ``core/db._ensure_schema``'s, forced so every table is
+    re-verified; this command used to hand-roll a second, older copy of them.
+    """
+    from exptrack.core.db import _SCHEMA_VERSION, _ensure_schema, _stored_schema_version
+    db_path = cfg.project_root() / cfg.load().get("db", ".exptrack/experiments.db")
+    before = _stored_stamp(db_path)
+    if before is not None and before > _SCHEMA_VERSION:
+        die(f"Database schema v{before} was written by a newer exptrack "
+            f"(this one knows v{_SCHEMA_VERSION}). Upgrade exptrack instead.")
+
+    conn = get_db()
+    _ensure_schema(conn, force=True)
+    after = _stored_schema_version(conn)
+    if after != _SCHEMA_VERSION:
+        die(f"Schema migration incomplete (stamp v{after}, expected "
+            f"v{_SCHEMA_VERSION}); see the warning above and retry.")
+    if before is None or before == after:
+        print(dim(f"Schema is up to date (v{after})."))
     else:
-        print(dim("Schema is up to date."))
+        print(col(f"Schema migrated v{before} -> v{after}.", G))
 
     if args.reinstall:
-        root = cfg.project_root()
-        print("Reinstalling package...")
-        subprocess.run([sys.executable, "-m", "pip", "install", "-e", str(root)],
-                       check=True)
-        print(col("Reinstalled.", G))
+        _reinstall_exptrack()
+
+
+def _reinstall_exptrack():
+    """Reinstall exptrack itself — never the user's project.
+
+    This used to ``pip install -e <project root>``, which installs the user's
+    own project (or fails) and leaves exptrack untouched. An editable checkout
+    is reinstalled from its source tree; anything else reinstalls the same
+    version from the index.
+    """
+    import exptrack
+    src = Path(exptrack.__file__).resolve().parent.parent
+    pyproject = src / "pyproject.toml"
+    try:
+        editable = (pyproject.is_file()
+                    and 'name = "exptrack"' in pyproject.read_text(encoding="utf-8"))
+    except OSError:
+        editable = False
+    if editable:
+        cmd = [sys.executable, "-m", "pip", "install", "-e", str(src)]
+    else:
+        from importlib.metadata import version
+        cmd = [sys.executable, "-m", "pip", "install", "--force-reinstall",
+               "--no-deps", f"exptrack=={version('exptrack')}"]
+    print("Reinstalling exptrack: " + " ".join(cmd[2:]))
+    try:
+        subprocess.run(cmd, check=True)
+    except (OSError, subprocess.CalledProcessError) as e:
+        die(f"Reinstall failed: {e}")
+    print(col("Reinstalled.", G))
 
 
 def cmd_compact(args):
@@ -617,17 +602,18 @@ def _compact_preview(conn, exp_ids, do_git_diff, do_cells, do_timeline,
                          f"{st['runs']} run(s))")
             affected |= set(st["run_ids"])
         if do_cells:
-            ids = _cell_lineage_exp_ids(conn, exp_ids)
-            modes.append(f"cell_lineage.source "
-                         f"(~{fmt_bytes(_cell_lineage_size(conn, exp_ids))}, "
-                         f"{len(ids)} run(s))")
-            affected |= ids
+            # Same selections the writes use (see core/storage), so the dry
+            # run cannot promise bytes the compact then leaves in place — the
+            # timeline figure used to count rows already holding the marker.
+            st = preview_cell_source_compact(conn, exp_ids)
+            modes.append(f"cell_lineage.source (~{fmt_bytes(st['bytes'])}, "
+                         f"{len(st['run_ids'])} run(s))")
+            affected |= set(st["run_ids"])
         if do_timeline:
-            ids = _timeline_diff_exp_ids(conn, exp_ids)
-            modes.append(f"timeline.source_diff "
-                         f"(~{fmt_bytes(_timeline_diff_size(conn, exp_ids))}, "
-                         f"{len(ids)} run(s))")
-            affected |= ids
+            st = preview_timeline_diff_compact(conn, exp_ids)
+            modes.append(f"timeline.source_diff (~{fmt_bytes(st['bytes'])}, "
+                         f"{len(st['run_ids'])} run(s))")
+            affected |= set(st["run_ids"])
         if do_snapshots:
             snap_bytes = _snapshot_disk_size(exp_ids)
             modes.append(f"notebook_history/ (~{fmt_bytes(snap_bytes)})")
@@ -716,76 +702,6 @@ def _compact_dedup(conn, dry_run=False):
     print(col(f"  dedup: {len(rows)} experiment(s) → {len(unique_hashes)} unique diff(s)", G))
 
 
-def _cell_lineage_size(conn, exp_ids):
-    """Estimate bytes in cell_lineage.source for cells used by given experiments."""
-    if not exp_ids:
-        return 0
-    placeholders = ",".join("?" * len(exp_ids))
-    try:
-        row = conn.execute(f"""
-            SELECT COALESCE(SUM(LENGTH(cl.source)), 0) as sz
-            FROM cell_lineage cl
-            WHERE cl.source IS NOT NULL
-            AND cl.cell_hash IN (
-                SELECT DISTINCT cell_hash FROM timeline
-                WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-            )
-        """, exp_ids).fetchone()
-        return row["sz"] if row else 0
-    except Exception:
-        return 0
-
-
-def _cell_lineage_exp_ids(conn, exp_ids) -> set:
-    """Runs whose cells still hold source — the ones `--cells` would change.
-
-    Mirrors `_cell_lineage_size`'s join so the dry-run's run count and its byte
-    figure describe the same set.
-    """
-    if not exp_ids:
-        return set()
-    placeholders = ",".join("?" * len(exp_ids))
-    try:
-        return {r["exp_id"] for r in conn.execute(f"""
-            SELECT DISTINCT t.exp_id FROM timeline t
-            JOIN cell_lineage cl ON cl.cell_hash = t.cell_hash
-            WHERE t.exp_id IN ({placeholders})
-              AND t.cell_hash IS NOT NULL AND cl.source IS NOT NULL
-        """, exp_ids)}
-    except Exception:
-        return set()
-
-
-def _timeline_diff_exp_ids(conn, exp_ids) -> set:
-    """Runs with a timeline diff left to strip — what `--timeline` would change."""
-    if not exp_ids:
-        return set()
-    placeholders = ",".join("?" * len(exp_ids))
-    try:
-        return {r["exp_id"] for r in conn.execute(f"""
-            SELECT DISTINCT exp_id FROM timeline
-            WHERE exp_id IN ({placeholders}) AND source_diff IS NOT NULL
-        """, exp_ids)}
-    except Exception:
-        return set()
-
-
-def _timeline_diff_size(conn, exp_ids):
-    """Estimate bytes in timeline.source_diff for given experiments."""
-    if not exp_ids:
-        return 0
-    placeholders = ",".join("?" * len(exp_ids))
-    try:
-        row = conn.execute(f"""
-            SELECT COALESCE(SUM(LENGTH(source_diff)), 0) as sz
-            FROM timeline
-            WHERE exp_id IN ({placeholders}) AND source_diff IS NOT NULL
-        """, exp_ids).fetchone()
-        return row["sz"] if row else 0
-    except Exception:
-        return 0
-
-
 def _snapshot_disk_size(exp_ids):
     """Estimate bytes in notebook_history/ for given experiments."""
     try:
@@ -809,59 +725,28 @@ def _snapshot_disk_size(exp_ids):
 
 
 def _compact_cells(conn, exp_ids):
-    """NULL out cell_lineage.source for cells used only by finished experiments."""
-    if not exp_ids:
-        return 0
-    placeholders = ",".join("?" * len(exp_ids))
+    """Freed bytes from `storage.compact_cell_sources` (the one implementation).
+
+    This used to set the NOT NULL `source` column to NULL; the constraint
+    refused it, the error was swallowed, and `compact --cells` freed nothing.
+    """
+    from ..core.storage import compact_cell_sources
     try:
-        # Find size of source that would be freed
-        size_row = conn.execute(f"""
-            SELECT COALESCE(SUM(LENGTH(cl.source)), 0) as sz
-            FROM cell_lineage cl
-            WHERE cl.source IS NOT NULL
-            AND cl.cell_hash IN (
-                SELECT DISTINCT cell_hash FROM timeline
-                WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-            )
-            AND cl.cell_hash NOT IN (
-                SELECT DISTINCT cell_hash FROM timeline
-                WHERE exp_id NOT IN ({placeholders})
-                  AND cell_hash IS NOT NULL
-                  AND exp_id IN (SELECT id FROM experiments WHERE status='running')
-            )
-        """, exp_ids + exp_ids).fetchone()
-        freed = size_row["sz"] if size_row else 0
-        if freed:
-            conn.execute(f"""
-                UPDATE cell_lineage SET source = NULL
-                WHERE source IS NOT NULL
-                AND cell_hash IN (
-                    SELECT DISTINCT cell_hash FROM timeline
-                    WHERE exp_id IN ({placeholders}) AND cell_hash IS NOT NULL
-                )
-                AND cell_hash NOT IN (
-                    SELECT DISTINCT cell_hash FROM timeline
-                    WHERE exp_id NOT IN ({placeholders})
-                      AND cell_hash IS NOT NULL
-                      AND exp_id IN (SELECT id FROM experiments WHERE status='running')
-                )
-            """, exp_ids + exp_ids)
-            conn.commit()
-        # Also clean up code_baselines superseded by cell_lineage
-        try:
-            conn.execute(
-                "DELETE FROM code_baselines WHERE notebook IN "
-                "(SELECT DISTINCT notebook FROM cell_lineage)"
-            )
-            conn.commit()
-        except Exception as e:
-            print(f"[exptrack] warning: could not prune superseded code_baselines: {e}",
-                  file=sys.stderr)
-        return freed
+        freed = compact_cell_sources(conn, exp_ids)["bytes"]
     except Exception as e:
         print(f"[exptrack] warning: could not compact cells: {e}", file=sys.stderr)
         return 0
-
+    # Also clean up legacy code_baselines superseded by cell_lineage
+    try:
+        conn.execute(
+            "DELETE FROM code_baselines WHERE notebook IN "
+            "(SELECT DISTINCT notebook FROM cell_lineage)"
+        )
+        conn.commit()
+    except Exception as e:
+        print(f"[exptrack] warning: could not prune superseded code_baselines: {e}",
+              file=sys.stderr)
+    return freed
 
 def _compact_timeline_diffs(conn, exp_ids):
     """Freed bytes from `storage.compact_timeline_diffs` (the one implementation).
@@ -1327,8 +1212,8 @@ def _print_storage_hotspots(s, by_metric=False):
         print(col("    Tip: Cell data is large. Run \"exptrack compact --deep\" to strip "
                   "cell sources, timeline diffs, and notebook snapshots.", Y))
     if s["outputs_size"] > 100 * 1024 * 1024:
-        print(col("    Tip: Outputs directory is large. Delete old experiments "
-                  "with \"exptrack rm\" to reclaim space.", Y))
+        print(col("    Tip: Outputs directory is large. `exptrack tidy` shows "
+                  "what looks safe to clean up.", Y))
 
 
 def _print_largest_experiments(conn, s, top=5):

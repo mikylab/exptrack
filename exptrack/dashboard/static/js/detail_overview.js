@@ -99,8 +99,7 @@ function _runCardHtml(exp, p) {
     + '<span class="label">ID</span><span>' + esc(exp.id) + '</span>'
     + '<span class="label">Script</span><span id="detail-script" class="editable-hint" ondblclick="startDetailScriptEdit(\''
     + id + '\',this)" title="Double-click to edit">' + esc(exp.script || '--') + '</span>'
-    + '<span class="label">Tags</span><span class="tag-list" id="detail-tags">' + p.tagsHtml + '</span>'
-    + '<span class="label">Studies</span><span class="tag-list" id="detail-studies">' + p.studiesHtml + '</span>'
+    + '<span class="label">Labels</span>' + p.labelsHtml
     + '<span class="label">Stage</span><span id="detail-stage" class="editable-hint" onclick="startDetailStageEdit(\''
     + id + '\',this)" title="Click to edit stage">' + stage + '</span>'
     + '<span class="label">Uncommitted</span><span>' + uncommitted + '</span>'
@@ -108,7 +107,7 @@ function _runCardHtml(exp, p) {
 }
 
 // p: {whatChangedHtml, metricRows, logResultForm, reproHtml, paramsCard,
-//     tagsHtml, studiesHtml, diffData, diffCompacted}
+//     labelsHtml, diffData, diffCompacted}
 // "What changed" heads the page, full width: what was tried differently since
 // the last run of this script, with its code diff one click away. It spans both
 // columns, so however long it runs it leaves no gap beside it.

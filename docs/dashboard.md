@@ -5,7 +5,7 @@ exptrack ui                  # http://127.0.0.1:7331
 exptrack ui --port 8080      # somewhere else
 exptrack ui --no-auth        # skip the token (local only)
 exptrack ui --no-browser     # don't open a browser tab (ui start takes it too)
-exptrack ui-stop             # kill whatever is holding the port
+exptrack ui stop             # stop the background dashboard
 ```
 
 Local-first and dependency-free: a stdlib HTTP server, a vendored Chart.js, no
@@ -216,7 +216,17 @@ See [Session Trees](session-trees.md).
 Settings → Database → **Open Trash**. Deleting from the dashboard defaults to
 *Move to Trash*; permanent deletion is a separate tab, and removing files is an
 opt-in checkbox that sends them to the OS Trash — never `rm -rf`. From the
-terminal: `exptrack rm <id> --trash`, `exptrack trash`, `exptrack restore-run`.
+terminal: `exptrack rm <id>` (to the Trash; `--permanent` deletes),
+`exptrack trash`, `exptrack restore-run`.
+
+## Tidy
+
+Settings → **Tidy** → *What can I tidy?* shows the same report as
+`exptrack tidy`: crashed runs, identical reruns, old unmarked runs, older
+checkpoints and folders no run owns, each with a size and a reason. Runs you
+starred in the dashboard are left out of every group (the panel says how many).
+**Move to Trash** is undoable; **Delete for good…** removes only what the Trash
+listed past the grace period, and only the items it showed you.
 
 ## Access and security
 

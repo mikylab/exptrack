@@ -25,14 +25,18 @@ function _fsShortKey(key) {
 }
 
 // A card's label: a name the user chose, as written; otherwise the values of
-// the varying params (`lr 0.001 · bs 128 · seed 2`), falling back to the auto
-// name without its date.
-function _fsLabel(e, varying) {
+// the varying params where it differs from the open run *cur* (`lr 0.001 ·
+// bs 128`), falling back to the auto name without its date. Every varying
+// param, equal or not, made a six-setting label whose matching half hid the
+// one setting that differed.
+function _fsLabel(e, varying, cur) {
   if (!e.name_is_auto) return e.name;
   const p = e.params || {};
-  const bits = varying.filter(k => k in p)
+  const cp = (cur && cur.params) || null;
+  const differs = k => !cp || JSON.stringify(p[k]) !== JSON.stringify(cp[k]);
+  const bits = varying.filter(k => k in p && differs(k))
     .map(k => _fsShortKey(k) + ' ' + (typeof p[k] === 'string' ? p[k] : JSON.stringify(p[k])));
-  return bits.length ? bits.join(' · ') : shortRunLabel(e.name, true);
+  return bits.length ? bits.join(' · ') : shortRunLabel(e.name, true, e.script);
 }
 
 function renderRunNavigator(currentId) {
@@ -48,7 +52,7 @@ function renderRunNavigator(currentId) {
     const cls = 'run-nav-side ' + (dir < 0 ? 'run-nav-prev' : 'run-nav-next');
     if (!e) return '<span class="' + cls + ' disabled"></span>';
     const step = dir < 0 ? 'filmstripStep(-1)' : 'filmstripStep(1)';
-    const label = esc(_fsLabel(e, varying));
+    const label = esc(_fsLabel(e, varying, exps[idx]));
     return '<button class="' + cls + '" onclick="' + step + '" title="' + esc(e.name)
       + (dir < 0 ? ' (←)' : ' (→)') + '">'
       + (dir < 0 ? '‹ ' : '') + '<span class="status-dot status-' + esc(e.status) + '"></span>'
@@ -133,10 +137,13 @@ function _vsChipsHtml(d) {
   for (const c of mcs.slice(0, 6)) {
     // Colour by better/worse (polarity-aware), not by the sign of the change —
     // a rising loss is a regression and must not read green.
+    // A logged setting (the server marks it: a metric named like a setting)
+    // shows its move without judging it, unless the user gave it a direction.
     let cls = 'vs-chip vs-chip-metric', arrow = '', title = '';
+    const judged = !c.logged_setting || !!_metricPolarityOverrides()[c.key];
     if (c.delta != null && c.delta !== 0) {
-      const vis = _deltaVisual(c.key, c.delta);
-      cls += vis.better ? ' vs-chip-better' : ' vs-chip-worse';
+      const vis = _deltaVisual(c.key, c.delta, judged ? undefined : 0);
+      if (!vis.neutral) cls += vis.better ? ' vs-chip-better' : ' vs-chip-worse';
       arrow = c.delta > 0 ? ' ▲' : ' ▼';
       title = ' title="' + esc(vis.title) + '"';
     }
@@ -144,12 +151,40 @@ function _vsChipsHtml(d) {
     // Chips round to 4dp, which prints a genuine 1e-7 move as "0.5→0.5" next to
     // an arrow claiming it moved — widen just that chip until the two differ.
     const [sf, st] = _vsFmtPair(c.from, c.to);
-    results += '<span class="' + cls + '"' + title + '>' + esc(c.key) + ' '
+    results += '<span class="' + cls + '"' + title + '>' + esc(c.key)
+      + (c.logged_setting ? ' <span class="metric-logged">logged</span>' : '') + ' '
       + esc(sf) + '→' + esc(st) + arrow + '</span>';
   }
   if (mcs.length > 6) results += '<span class="vs-chip">+' + (mcs.length - 6) + ' metrics</span>';
   return _vsRow('Settings', settings || '<span class="vs-prev-none">same settings</span>')
     + _vsRow('Results', results || '<span class="vs-prev-none">no shared metric moved</span>');
+}
+
+// The strip's "full diff" link: open the What changed card and bring it into
+// view. The card starts collapsed because the strip already summarises it.
+// The run whose What-changed card the reader opened, so a rebuild of the same
+// run renders it open (see detail.js).
+let _whatChangedOpenFor = '';
+
+function _toggleWhatChanged(h, id) {
+  h.classList.toggle('collapsed');
+  _whatChangedOpenFor = h.classList.contains('collapsed') ? '' : id;
+}
+
+// The strip sits above the tabs, so its link is reachable from Charts or Code
+// too — where the card's pane is hidden. Switch to Overview first; scrolling
+// to a hidden element did nothing.
+function openWhatChangedCard() {
+  let card = document.getElementById('what-changed-card');
+  if (card && !card.offsetParent && typeof switchDetailTab === 'function') {
+    switchDetailTab('overview', currentDetailId);
+    card = document.getElementById('what-changed-card');
+  }
+  if (!card) return;
+  const h = card.querySelector('.section-toggle');
+  if (h) h.classList.remove('collapsed');
+  _whatChangedOpenFor = currentDetailId || '';
+  card.scrollIntoView({behavior: 'smooth', block: 'start'});
 }
 
 function _vsRow(label, body) {
@@ -186,7 +221,10 @@ async function loadVsPrevious(id) {
   _markChangedParams((d.param_changes || []).map(c => c.key));
   const chips = _vsChipsHtml(d)
     || '<div class="vs-row"><span class="vs-prev-none">no params, code, or metrics changed</span></div>';
-  strip.innerHTML = _vsHead(_VS_PREV_LABEL, _vsPrevLink(d.previous, d.current_created_at)) + chips;
+  const full = document.getElementById('what-changed-card')
+    ? ' <a class="vs-prev-full" href="#what-changed-card" onclick="openWhatChangedCard();return false"'
+      + ' title="Every changed setting and metric, and the code diff">full diff ↓</a>' : '';
+  strip.innerHTML = _vsHead(_VS_PREV_LABEL, _vsPrevLink(d.previous, d.current_created_at) + full) + chips;
   strip.style.display = '';
 }
 
@@ -237,6 +275,19 @@ function _primaryMetricSummary(exp) {
 // CLI does (a guessed level would leave a setting shadowed by a more specific
 // one and appearing to do nothing).
 
+// The likely evaluation metric among *keys*: a held-out split (val/test/eval)
+// first, a higher-is-better score before a loss — the same preference as the
+// server's guess (`primary_metric._heuristic_key`), offered as the answer to it.
+function suggestPrimaryMetricKey(keys) {
+  const ks = [...(keys || [])].sort();
+  const heldOut = k => /(^|[\/_\-. ])(val|valid|validation|test|eval|dev|holdout)($|[\/_\-. ])/i.test(k);
+  const score = k => /acc|f1|auc|precision|recall|r2|bleu/i.test(k);
+  return ks.find(k => heldOut(k) && score(k) && metricGoodDirection(k) > 0)
+    || ks.find(k => heldOut(k) && metricGoodDirection(k) !== 0)
+    || ks.find(k => score(k) && metricGoodDirection(k) > 0)
+    || '';
+}
+
 let _pmDetailCtx = null;
 let _pmPicker = null;       // {el, dispose} while the picker is open
 
@@ -262,7 +313,7 @@ function openPrimaryMetricPicker(anchor, opts) {
   if (!keys.length) { owlSay('No metrics logged yet to judge runs by.'); return; }
   // A guess is what the reader opened this to replace, so it offers the likely
   // evaluation metric first rather than the guess back.
-  const suggest = keys.find(k => /val|test|acc|f1|auc/i.test(k) && metricGoodDirection(k) > 0);
+  const suggest = suggestPrimaryMetricKey(keys);
   const start = cur.source !== 'heuristic' && keys.includes(cur.key) ? cur.key
     : (suggest || (keys.includes(cur.key) ? cur.key : keys[0]));
   const levelOf = {run: 'run', study: 'study', project: 'project'}[cur.source] || 'project';
@@ -428,7 +479,7 @@ const _VS_REF_LABEL = '<span class="vs-prev-label vs-ref-label" title="Compared'
   + ' the previous run">vs reference</span>';
 
 function _vsRefLink(ref, curCreatedAt) {
-  const label = ref.name ? shortRunLabel(ref.name) : ref.id.slice(0, 6);
+  const label = ref.name ? shortRunLabel(ref.name, undefined, ref.script) : ref.id.slice(0, 6);
   const when = relEarlier(ref.created_at, curCreatedAt);
   return '<a class="vs-prev-open" href="#" onclick="showDetail(\'' + escJsAttr(ref.id)
     + '\');return false" title="Open the reference run — ' + esc(_refSourceNote(ref))
@@ -443,7 +494,7 @@ function _vsRefLink(ref, curCreatedAt) {
 async function setAsReference(id, clear) {
   const r = await postApi('/api/experiment/' + id + '/set-reference',
                           {study: '', clear: !!clear});
-  if (!r || r.error) { alert((r && r.error) || 'Could not set the reference.'); return; }
+  if (!r || r.error) { toast((r && r.error) || 'Could not set the reference.'); return; }
   refreshDetail(id, {keepSidebar: true});
 }
 
@@ -471,7 +522,7 @@ function _baselineFailedNote(status, metricRowCount) {
 // what makes it checkable at a glance.
 function _vsPrevLink(prev, curCreatedAt) {
   if (!prev || !prev.id) return '';
-  const label = prev.name ? shortRunLabel(prev.name) : prev.id.slice(0, 6);
+  const label = prev.name ? shortRunLabel(prev.name, undefined, prev.script) : prev.id.slice(0, 6);
   const when = relEarlier(prev.created_at, curCreatedAt);
   const full = prev.created_at ? ' (' + fmtDtFull(prev.created_at) + ')' : '';
   return '<a class="vs-prev-open" href="#" onclick="showDetail(\'' + escJsAttr(prev.id)
@@ -560,6 +611,8 @@ function _detailHeaderHtml(exp, prevId) {
     + '<button class="action-btn" onclick="closeDetailExport(this);switchDetailTab(\'compare-within\',\'' + id + '\')">Compare within</button>'
     + '<button class="action-btn" onclick="closeDetailExport(this);switchDetailTab(\'confusion\',\'' + id + '\')"'
     + ' title="Calculate accuracy, precision, recall, F1 from a confusion matrix">Confusion matrix</button>'
+    + '<button class="action-btn" onclick="closeDetailExport(this);openCompareWithPicker(\'' + id + '\')"'
+    + ' title="Pick runs to compare this one with">Compare with other runs…</button>'
     + (prevId ? '<button class="action-btn" onclick="closeDetailExport(this);compareWithPrevious(\''
       + escJsAttr(prevId) + '\',\'' + id + '\')">Compare with previous</button>' : '')
     + _referenceBtnHtml(exp)
@@ -572,6 +625,7 @@ function _detailHeaderHtml(exp, prevId) {
   return '<div class="detail-header">'
     + '<div class="detail-title"><h2 id="detail-name" class="editable-hint" data-rename-slot="' + esc(exp.id)
     + '" ondblclick="startInlineRename(\'' + id + '\',this)" title="Double-click to rename">' + esc(exp.name) + '</h2>'
+    + _nameChipsHtml(exp)
     + '<div class="detail-subtitle"><span class="sum-item"><strong class="status-' + esc(exp.status || '') + '">'
     + esc(exp.status || '--') + '</strong>' + live + '</span>'
     + _primaryMetricSummary(exp)
@@ -583,4 +637,19 @@ function _detailHeaderHtml(exp, prevId) {
     + _exportMenuHtml(exp) + tools + more
     + '<button class="close-btn" onclick="showWelcome()" title="Back to list">&times;</button>'
     + '</div></div>';
+}
+
+// The settings a generated name was built from, under the title. The name has
+// a length budget and drops settings that don't fit; these labels never do, and
+// a path shows its meaningful folder with the full path on hover.
+function _nameChipsHtml(exp) {
+  const chips = (exp && exp.name_chips) || [];
+  if (!chips.length) return '';
+  return '<div class="detail-name-chips">' + chips.map(c =>
+    // A collapsed label (`model_dir +2`) carries one `key = path` line per setting.
+    '<span class="name-chip" title="'
+    + esc(String(c.value).includes('\n') ? c.value : c.key + ' = ' + c.value) + '">'
+    + '<span class="name-chip-key">' + esc(c.key) + '</span> '
+    + '<span class="name-chip-val">' + esc(c.short) + '</span></span>'
+  ).join('') + '</div>';
 }
